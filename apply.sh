@@ -6,9 +6,13 @@ QNAP_PASSWORD=
 QNAP_SHARED_NAMESPACE=
 QNAP_NFS_DEPLOYMENT=
 APPLY_SKIP_NAMESPACES=
+JWA_GPU_AFFINITY=
 source env.ini
 # Optional: comma-separated namespaces this cluster does not run (see preserve_live_state.py).
 export APPLY_SKIP_NAMESPACES
+# Optional: comma-separated GPU affinity options for jupyter-web-app spawner_ui_config.yaml
+# (e.g. "A5000=NVIDIA-RTX-A5000,RTXPRO=Nrtxpro6000,V100=Tesla-V100-SXM2-16GB").
+export JWA_GPU_AFFINITY
 if [ -z "$MASTER_IP" ]; then
 	echo "Please setup the environment variable MASTER_IP to be the IP address of your master in env.ini"
 	exit;
@@ -86,6 +90,10 @@ sed -i "/- name: groupshare-storage/{n;n;s|server:.*|server: ${QNAP_IP_ESCAPED}|
 # preserve_live_state.py (used below) needs PyYAML; check before touching the cluster.
 if ! python3 -c 'import yaml' 2>/dev/null; then
   echo "python3 PyYAML is required (Ubuntu: apt install python3-yaml); nothing was changed."
+  exit 1
+fi
+if ! python3 preserve_live_state.py --validate-env; then
+  echo "Invalid JWA_GPU_AFFINITY in env.ini; nothing was changed."
   exit 1
 fi
 
