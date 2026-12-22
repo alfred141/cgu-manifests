@@ -434,6 +434,113 @@ push 到 argocd-10-layers
 - **第一次接上叢集**：`kubectl apply -f argocd/root-app.yaml`。之後 Argo CD 的設定都由 git 管理。
 - 模擬叢集在 NAT 後面，GitHub 的 webhook 打不進來，所以靠 Argo CD 輪詢，最多約 3 分鐘才會開始同步。
 
+### 11.1 GitHub Environments：正式叢集的 env.ini（`cgu-deploy.yml` 用）
+
+`env.ini` 不進 git。每個正式叢集是一個 GitHub Environment，`cgu-deploy.yml` 執行時才把它的 Secrets 和
+Variables 寫成 `env.ini`，跑完就刪掉。
+
+**目前狀態（2026-12-22，`alfred141/cgu-manifests`）**
+
+| Environment | Secrets | Variables | 保護規則 | Runner |
+|---|---|---|---|---|
+| `cgu-25` | `MASTER_IP` `QNAP_IP` `QNAP_USERNAME` `QNAP_PASSWORD` | `QNAP_MOUNT` `QNAP_SHARED_NAMESPACE` `QNAP_NFS_DEPLOYMENT` | 無 | 無 |
+| `cgu-4` | 同上 | 同上 | 無 | 無 |
+| `cgu-6` | 同上 | 同上，另加 `APPLY_SKIP_NAMESPACES` | 無 | 無 |
+
+所以目前還不能執行：缺 self-hosted runner（步驟 3），而且 workflow 不在預設分支上（步驟 0）。
+
+**哪些放 Secret、哪些放 Variable**
+
+| 名稱 | 類型 | 說明 | 原本在 |
+|---|---|---|---|
+| `MASTER_IP` | Secret | master 的 IP | `env.ini.<叢集>` |
+| `QNAP_IP` | Secret | QNAP 的 IP | 同上 |
+| `QNAP_USERNAME` | Secret | QNAP 帳號 | 同上 |
+| `QNAP_PASSWORD` | Secret | QNAP 密碼 | 同上 |
+| `QNAP_MOUNT` | Variable | NFS 掛載路徑 | 同上 |
+| `QNAP_SHARED_NAMESPACE` | Variable | 共享區所在的 namespace | 同上 |
+| `QNAP_NFS_DEPLOYMENT` | Variable | NFS 部署方式 | 同上 |
+| `APPLY_SKIP_NAMESPACES` | Variable | apply.sh 要跳過的 namespace，只有 `cgu-6` 有 | 同上 |
+
+Secret 的值設定後就看不到，log 裡也會被遮成 `***`；Variable 的值看得到，所以只放不敏感的設定。
+
+**步驟 0：把 workflow 放上預設分支**
+
+GitHub 只會對**預設分支**（`master`）上的 workflow 顯示「Run workflow」按鈕，`gh workflow run` 也一樣。
+`cgu-deploy.yml` 目前只在 `argocd-10-layers`，要先把它合併（或單獨 commit）到 `master`。
+執行時再用 `--ref` 選要部署哪個分支的 manifests。
+
+**步驟 1：建立 Environment**
+
+網頁：repo → **Settings → Environments → New environment**，名稱分別填 `cgu-25`、`cgu-4`、`cgu-6`
+（要和 `cgu-deploy.yml` 裡的選項、runner 的 label 完全一樣）。
+
+建議同時設定保護規則，避免誤按就部署到正式叢集：
+
+- **Required reviewers**：加上自己或負責人，每次執行要有人按 Approve 才會開始。公開 repo 免費可用。
+- **Deployment branches and tags** → Selected branches：只允許 `master`（和 `argocd-10-layers`，如果要從它部署）。
+
+命令列（需要 `gh auth login`，帳號要有 repo 的 admin 權限）：
+
+```
+R=alfred141/cgu-manifests
+for E in cgu-25 cgu-4 cgu-6; do gh api -X PUT "repos/$R/environments/$E" >/dev/null; done
+```
+
+**步驟 2：填入 Secrets 和 Variables**
+
+網頁：Settings → Environments → 點進 `cgu-25` → **Environment secrets → Add secret**，
+以及 **Environment variables → Add variable**，依上表逐一新增。三個 Environment 都要做。
+
+命令列：直接從主機上原本的 `env.ini.<叢集>` 匯入，值不會顯示在畫面上：
+
+```
+R=alfred141/cgu-manifests
+import_env() {   # 用法：import_env <Environment> <env.ini 檔>
+  gh secret   set -R "$R" --env "$1" -f <(grep -E '^(MASTER_IP|QNAP_IP|QNAP_USERNAME|QNAP_PASSWORD)=' "$2")
+  gh variable set -R "$R" --env "$1" -f <(grep -E '^(QNAP_MOUNT|QNAP_SHARED_NAMESPACE|QNAP_NFS_DEPLOYMENT|APPLY_SKIP_NAMESPACES)=' "$2")
+}
+import_env cgu-25 env.ini.25
+import_env cgu-4  env.ini.4
+import_env cgu-6  env.ini.6
+```
+
+- 單獨改一個值：`gh secret set QNAP_PASSWORD -R "$R" --env cgu-25`（會提示輸入，不留在 shell 歷史）。
+- 確認（只列名稱）：`gh secret list -R "$R" --env cgu-25`、`gh variable list -R "$R" --env cgu-25`。
+- ⚠ 舊的 QNAP 密碼還在 git 歷史裡（見 [docs/README.md 的待處理事項](../docs/README.md#待處理事項)）。
+  到 QNAP 換密碼後，用上面的指令更新 `QNAP_PASSWORD`，不要再改回 `env.ini` 進 git。
+
+**步驟 3：在每個正式叢集的 master 安裝 self-hosted runner**
+
+`cgu-deploy.yml` 用 `runs-on: [self-hosted, <Environment 名稱>]`，所以每台 master 要有一個 label 等於
+Environment 名稱的 runner。
+
+1. 網頁：Settings → **Actions → Runners → New self-hosted runner** → Linux，照畫面上的指令下載並解壓。
+2. 設定時加上 label：
+   ```
+   ./config.sh --url https://github.com/alfred141/cgu-manifests --token <畫面上的 token> \
+     --name cgu-25-master --labels cgu-25
+   ```
+3. 裝成系統服務，開機自動啟動：`sudo ./svc.sh install && sudo ./svc.sh start`
+4. 執行 runner 的帳號要能操作該叢集（`kubectl get nodes` 正常），PATH 裡要有 `apply.sh` 用到的
+   `kubectl`、`kustomize`、`helm`、`python3`。
+
+公開 repo 用 self-hosted runner 要注意：別人開的 PR 可能讓 workflow 在你的機器上執行程式碼。
+到 Settings → Actions → General → **Fork pull request workflows from outside collaborators**，
+選 **Require approval for all outside collaborators**。`cgu-deploy.yml` 本身只能手動觸發，需要 repo 的寫入權限。
+
+**步驟 4：執行**
+
+網頁：**Actions → cgu-deploy → Run workflow**，選分支、目標叢集和模式。命令列：
+
+```
+gh workflow run cgu-deploy.yml -R alfred141/cgu-manifests --ref master -f environment=cgu-25 -f mode=check
+gh run watch -R alfred141/cgu-manifests
+```
+
+- 先用 `mode=check`：只跑唯讀的 `cgu/groupshare/scripts/check.sh`，確認 env.ini 的值和 runner 都正常。
+- `mode=apply` 會執行整個 `apply.sh`，會刪除重建 `istio-ingressgateway`，全體使用者短暫斷線。
+
 ---
 
 ## 12. 可以再優化的地方

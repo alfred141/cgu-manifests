@@ -26,7 +26,8 @@ CGU 的 Kubeflow 部署設定。以 [Kubeflow Manifests](https://github.com/kube
 | 模擬環境 | Argo CD 自動同步 `argocd-10-layers` 分支，見 [argocd/README.md](argocd/README.md) |
 
 - 正式叢集的 `env.ini` **不進 git**，值放在 GitHub Environments `cgu-25`、`cgu-4`、`cgu-6`
-  （Settings → Environments）。
+  （Settings → Environments）。建立方式、Secrets / Variables 清單和 runner 設定見
+  [argocd/README.md 第 11.1 節](argocd/README.md#111-github-environments正式叢集的-envinicgu-deployyml-用)。
 - 每次 push 都會由 GitHub Actions 檢查 manifests，詳見 [argocd/README.md 第 11 節](argocd/README.md#11-cicdgithub-actions--argo-cd)。
 
 ## Kubeflow 原本的說明
