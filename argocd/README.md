@@ -64,9 +64,11 @@ cgu-manifests/
 ├── prom.yaml                    ← node-resource-monitor 的 ServiceMonitor（與 cgu/monitor/prom.yaml 版本不同）
 ├── remove.yal                   ← 一份完整 render 出來的 manifests（約 13 萬行），推測是移除用
 │
+├── docs/README.md               ← 文件索引：CGU 文件與 Kubeflow 上游文件
 ├── docs/、proposals/            ← Kubeflow 官方文件與提案
 ├── hack/                        ← 官方的同步與安裝腳本（sync-*-manifests.sh 等）
 ├── tests/、.github/、prow_config.yaml、go.mod、OWNERS ← 官方 CI 與測試
+├── README.md                    ← repo 首頁說明（部署方式、文件索引連結）
 └── README_orig.md、LICENSE      ← 官方原始 README 與授權
 ```
 
