@@ -142,6 +142,8 @@ LAYERS = [
     (8, "cgu-storage", [
         "cgu/groupshare",
         "cgu/namespace_share",
+        # sim addition (not in example/): PreSync hook = `bootstrap.sh secrets` (webhook CA Secrets)
+        "argocd/bootstrap/groupshare-ca",
     ], {}),
 ]
 
@@ -204,7 +206,9 @@ def main():
 
     project = {
         "apiVersion": "argoproj.io/v1alpha1", "kind": "AppProject",
-        "metadata": {"name": PROJECT, "namespace": "argocd"},
+        # wave -2: the project must exist before cgu-sim-storage (wave -1) and the layers use it
+        "metadata": {"name": PROJECT, "namespace": "argocd",
+                     "annotations": {"argocd.argoproj.io/sync-wave": "-2"}},
         "spec": {
             "description": "CGU Kubeflow (alfred141/cgu-manifests) on the simulation cluster",
             "sourceRepos": [REPO, "https://nvidia.github.io/k8s-device-plugin",

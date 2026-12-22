@@ -65,6 +65,11 @@ def main():
     for app in apps:
         for s in app["spec"]["sources"]:
             kz = s.get("kustomize", {})
+            if s["path"].startswith("argocd/"):   # sim-only additions: not part of example/,
+                for d in build(repo, s["path"], kz.get("images"), kz.get("patches", [])):  # only scanned
+                    patched[key(d)] = d
+                print(f"sim-only source {s['path']}: left out of the comparison with example/")
+                continue
             all_i = kz.get("images")
             base_i = [i for i in (all_i or []) if i not in sim_images]
             sim_p = sim.get(s["path"], [])

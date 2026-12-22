@@ -3,6 +3,8 @@ kind: AppProject
 metadata:
   name: cgu-sim
   namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: '-2'
 spec:
   description: CGU Kubeflow (alfred141/cgu-manifests) on the simulation cluster
   sourceRepos:

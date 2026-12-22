@@ -97,7 +97,7 @@ cgu-manifests/
 
 和原本清單只有兩處不同：
 - `cluster-local-gateway` 原本寫在 `# KNative` 段，移到 Istio 那一層，因為它是 Istio 的 gateway。
-- `# cgu` 拆成兩層：groupshare 和 namespace_share 的 webhook 要先執行 `bootstrap.sh secrets` 才起得來，
+- `# cgu` 拆成兩層：groupshare 和 namespace_share 的 webhook 要先有 CA Secret（`bootstrap.sh secrets`，現在由 PreSync hook 自動產生）才起得來，
   所以獨立成最後一層。
 
 分層的好處：
@@ -122,7 +122,7 @@ cgu-manifests/
 | 用 env.ini 帳密 `kubectl patch cm qnap-config` | **`sim-patches.yaml`** 的 patch，模擬環境放假帳密 |
 | `addqnap.py` | **不需要**，qnap-controller 會自動在每個 Profile namespace 建立 Secret `qnap` |
 | `bootstrap.sh nfs` | **部署前手動做一次**，模擬環境用 `sim-nfs.sh` |
-| `bootstrap.sh secrets` | **部署前手動做一次**，CA 私鑰不該放進 Git |
+| `bootstrap.sh secrets` | **自動**：`cgu-08` 的 PreSync hook（`bootstrap/groupshare-ca/`）在叢集內產生，CA 私鑰不進 Git |
 | `bootstrap.sh vwc` / `webhook`、`check.sh` | **不需要**，改看 Argo CD 的 health 狀態 |
 | istio-ingressgateway 設定 externalIP | **模擬環境不做**，改用 port-forward，見第 8 節 |
 
@@ -140,6 +140,8 @@ cgu-manifests/
 | **`sim-patches.yaml`** | **取代 env.ini**。以元件目錄分組，把指向正式環境的值換成模擬值，見第 6 節；另外做幾個模擬環境才需要的調整。 |
 | **`verify.py`** | 離線驗證，不需要連叢集。它照 Argo CD 的方式，把 image 和 patch 寫進每個來源的 kustomization 後 build，然後檢查三件事：<br>① 不含模擬 patch 時，10 層合起來和 `kustomize build example` 完全相同（585 個物件）<br>② 每個模擬 patch 都真的改到物件；kustomize 遇到對不上的 patch 不會報錯<br>③ 最終輸出沒有任何正式環境位址<br>需要 kustomize v5.4.2，和 Argo CD 2.12 內建的版本相同。 |
 | **`argocd-cm-patch.yaml`** | **取代 `preserve_live_state.py`**。Argo CD 的全域忽略規則，列出由叢集自己管理、不算差異的欄位：<br>• webhook 和 CRD 的 caBundle（cert-manager 注入）<br>• aggregated ClusterRole 的 rules<br>• cert-manager 改寫的時間格式（`9600h` → `9600h0m0s`）<br>• K8s 1.26 自動補在 StatefulSet `volumeClaimTemplates` 的 `apiVersion/kind`<br>少了它，Argo CD 會一直顯示 OutOfSync。 |
+| **`install.sh`** | 一個指令部署：檢查叢集、模擬 NFS、套用 argocd-cm、建立 root Application，再等待各層 Healthy。見第 7 節。 |
+| **`bootstrap/groupshare-ca/`** | `cgu-08` 的 PreSync hook Job，取代手動的 `bootstrap.sh secrets`，在叢集內產生 groupshare webhook 的 CA Secret。 |
 | **`sim-nfs.sh`** | 在 k8s-master 架 NFS server（`192.168.123.11:/srv/nfs/shared`，含 `_namespaces/`），代替正式的 QNAP。 |
 | **`host-egress-guard.sh`** | 用 root 在 VM 所在的主機執行。以 nftables 擋住 VM 連往正式網段 120.126.23.0/24 和 10.100.0.0/16，並安裝成開機自動啟用的 systemd 服務。這是最後一道防線：萬一 patch 漏了，或閉源映像內部寫死了正式位址，也連不出去。 |
 | **`.gitignore`** | 排除測試帳號密碼檔 `.sim-user-password` 和 Python 快取。 |
@@ -203,25 +205,42 @@ repo 有用到但沒有定義的 namespace `cgu` 和 `kf-storage`，由 Applicat
 
 ---
 
-## 7. 部署順序
+## 7. 部署（一個指令）
 
-1. **主機防火牆**：`sudo bash argocd/host-egress-guard.sh`，只要做一次。
-2. **模擬 NFS**：`bash argocd/sim-nfs.sh`，只要做一次。
-3. **套用 Argo CD 設定**：
-   ```
-   kubectl -n argocd patch cm argocd-cm --type merge --patch-file argocd/argocd-cm-patch.yaml
-   kubectl apply -f argocd/root-app.yaml
-   ```
-   > 現在 Application 都是自動同步，`cgu-root` 建立後各層會同時開始同步，不會等上一層 Healthy；
-   > 第 4～7 步描述的是依賴順序，靠 Argo CD 的重試（最多 10 次）收斂。新叢集若一直卡住，可暫時照下面的順序在 UI 手動 SYNC。
-4. **SYNC `cgu-sim-storage`**：建立預設 StorageClass `nfs-client`。
-5. **依序 SYNC `cgu-00` 到 `cgu-07`**：每層 Healthy 之後才同步下一層。istio、knative 剛開始出現 webhook 錯誤時，
-   Argo CD 會自動重試。
-6. **同步 `cgu-08` 之前**，在 repo 根目錄執行：`bash cgu/groupshare/scripts/bootstrap.sh secrets`
-   - 它只用 openssl 產生 CA，再用 kubectl 寫進目前的叢集，不讀 env.ini，也不連 NFS。
-   - 需要 `kubeflow` namespace 已經存在。
-   - 忘了先做也沒關係，事後補做，webhook pod 就會起來。
-7. **SYNC `cgu-08`，然後 `cgu-09`**：模擬環境沒有 GPU，plugin 的 pod 不會排程，這是正常的。
+前提：叢集已裝好 Argo CD，kubectl 指向模擬叢集。主機防火牆要先用 root 做一次：
+`sudo bash argocd/host-egress-guard.sh`
+
+```
+bash argocd/install.sh
+```
+
+`install.sh` 依序做這些事，重複執行也安全：
+
+1. **確認叢集**：只接受模擬叢集（API server 在 192.168.123.0/24），連到其他叢集會直接拒絕。
+2. **確認主機防火牆**：沒啟用只會警告，這個腳本不用 sudo。
+3. **模擬 NFS**：執行 `sim-nfs.sh`。
+4. **Argo CD 設定**：套用 `argocd-cm-patch.yaml`，內容是忽略規則和 Application 健康檢查。
+5. **root Application**：`kubectl apply -f root-app.yaml`，接下來都由 Argo CD 自動完成。
+6. **等待並回報**：每一層 Healthy 時印出經過的秒數，全部完成後結束；超過 60 分鐘還沒完成就列出狀態並失敗。
+   加上 `--no-wait` 可以只做 1–5 步。
+
+**root Application 怎麼一層一層部署**
+
+- **按 sync-wave 依序建立**：AppProject `-2`，`cgu-sim-storage` `-1`，接著 `cgu-00` 到 `cgu-09` 是 `0`–`9`。
+- **等上一層 Healthy 才往下**：`argocd-cm-patch.yaml` 裡的 Application 健康檢查讓 Argo CD 看得到每個子 App 的健康狀態，
+  所以每一波都會等上一波 Healthy。沒有這條規則時，Argo CD 2.x 會把所有子 App 一次建立。
+- **層內收斂靠重試**：層內出現 webhook 尚未就緒之類的錯誤，由各 Application 的重試處理，最多 10 次。
+- **`bootstrap.sh secrets` 已自動化**：它是 `cgu-08` 的 PreSync hook，也就是
+  [`bootstrap/groupshare-ca/`](bootstrap/groupshare-ca/job.yaml) 這個 Job。
+  - 指令和 `bootstrap_secrets()` 相同，用 `bitnamilegacy/kubectl:1.26.15` 執行 openssl 加 kubectl。
+  - 已存在的 Secret 會保留，所以每次同步都會跑也沒關係。
+  - 不讀 env.ini，也不連 NFS。
+  - 這是模擬環境才有的新增來源，不屬於 `example/`，`verify.py` 比對時會排除它。
+
+模擬環境沒有 GPU，所以 `cgu-09` 的 plugin pod 不會排程，這是正常的。
+
+**手動逐層部署**：要觀察每一層時，可以不用 install.sh，改成照舊在 UI 依序按 SYNC。這時要先套用
+`argocd-cm-patch.yaml`，再把 Application 的 `automated` 拿掉。
 
 ---
 
@@ -258,8 +277,8 @@ repo 有用到但沒有定義的 namespace `cgu` 和 `kf-storage`，由 Applicat
 
 | 項目 | 怎麼建立的 |
 |---|---|
-| groupshare webhook CA（`kubeflow/groupshare-webhook-ca-2026`、`groupshare-webhook-trust`） | `bootstrap.sh secrets` |
-| Argo CD 的全域忽略規則 | `kubectl patch cm argocd-cm ... argocd-cm-patch.yaml` |
+| groupshare webhook CA（`kubeflow/groupshare-webhook-ca-2026`、`groupshare-webhook-trust`） | 自動：`cgu-08` 的 PreSync hook 會產生，重建叢集不用手動做 |
+| Argo CD 的忽略規則和 Application 健康檢查 | `install.sh` 會套用 `argocd-cm-patch.yaml` |
 | LDAP 測試帳號 `user` 和 `ou=Groups` | 手動 `ldapadd`，見下方 |
 | Argo CD admin 密碼 | 安裝 Argo CD 時產生，存在 Secret `argocd-initial-admin-secret` |
 

@@ -1,6 +1,6 @@
 #!/bin/bash
 # NFS server on k8s-master standing in for the production QNAP (192.168.123.11:/srv/nfs/shared).
-# Run from the host (no sudo on the host):  bash ~/cgu/argocd-sim/sim-nfs.sh
+# Run from the host (no sudo on the host):  bash argocd/sim-nfs.sh
 # Same layout bootstrap.sh nfs creates on the QNAP: <share> and <share>/_namespaces, mode 777.
 set -euo pipefail
 ssh -o BatchMode=yes k8s-master 'sudo bash -s' <<'EOF'
