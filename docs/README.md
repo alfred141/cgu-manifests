@@ -56,18 +56,18 @@
 
 ## Kubeflow 上游文件
 
-以下內容與 [kubeflow/manifests](https://github.com/kubeflow/manifests) 相同，CGU 沒有修改。
+以下內容來自 [kubeflow/manifests](https://github.com/kubeflow/manifests)，CGU 只加了過時註記，並刪除了完全過時的檔案（見表格下方）。
 這個 repo 以 Kubeflow 1.8 為基礎，上游原本的 README 改名為 [README_orig.md](../README_orig.md)。
 
 | 文件 | 內容 | 現況 |
 |---|---|---|
 | [README_orig.md](../README_orig.md) | Kubeflow Manifests 原本的說明：元件版本、安裝方式 | 可參考，元件版本以此為準 |
-| [KustomizeBestPractices.md](KustomizeBestPractices.md) | 撰寫 Kubeflow kustomize 套件的建議 | 可參考 |
-| [dex-auth/examples/](dex-auth/examples/README.md) | 以 Dex + Istio 設定 RBAC 的範例 | ⚠ 過時：使用 Istio 1.6 已移除的 `ClusterRbacConfig`，不適用於目前的 Istio 1.17 |
-| [ObsoleteKfctl.md](ObsoleteKfctl.md) | kfctl 時代（Kubeflow 1.0）的目錄組織方式 | ⚠ 過時，僅供歷史參考 |
-| [TestFramework.md](TestFramework.md) | 2019 年的測試框架構想 | ⚠ 過時，僅供歷史參考 |
-| `image_lists/` | `hack/extract_images.sh` 輸出映像檔清單的位置 | 目前是空的 |
+| [KustomizeBestPractices.md](KustomizeBestPractices.md) | 撰寫 Kubeflow kustomize 套件的建議 | 可參考；提到 kfctl 和「改用 kustomize v4」的段落已過時（目前用 kustomize v5） |
+| `image_lists/` | `hack/extract_images.sh` 輸出映像檔清單的位置 | 目前是空的；目錄保留給腳本使用 |
 | [proposals/](../proposals) | Kubeflow Manifests WG 的設計提案 | 可參考 |
+
+2026-12-22 刪除了已過時、也沒有任何地方引用的上游文件：`docs/dex-auth/`（Istio 1.6 已移除的 `ClusterRbacConfig` 範例和圖片）、
+`docs/ObsoleteKfctl.md`（kfctl 時代的目錄說明）、`docs/TestFramework.md`（2019 年的測試構想）。需要時可從 git 歷史找回。
 
 ---
 
