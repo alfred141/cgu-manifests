@@ -268,6 +268,25 @@ bash argocd/install.sh
   實際設定和 git 一致，hard refresh 後就是 Synced。現在 `install.sh` 第 7 步會自動做這個 hard refresh
   （`--no-wait` 時不做）；等 150 秒還不是 Synced 只會印出警告，不會失敗。
 
+**實測：VM 上沒有任何映像檔，全部經過主機快取（2026-12-22）**
+
+先在 3 台 VM 清空叢集，並用 `crictl rmi --all` 刪掉所有映像檔（每台只剩 2–9 MB），再執行
+`bash ~/k8s-vms/sim-up.sh --reset --yes`。從 14:51:36 開始，到 15:00:47 測試帳號建好，**總共約 9 分鐘**：
+
+| 階段 | 經過時間 |
+|---|---|
+| 啟動快取、清空叢集 | +6s |
+| K8s 和 Argo CD（`cluster-up.sh`） | 約 2 分鐘 |
+| 11 層部署加測試帳號（`install.sh`） | 約 7 分鐘 |
+
+- 快取的 log 顯示，這次 VM 從快取下載了 528 個映像檔層：docker.io 323、quay.io 65、ghcr.io 63、
+  registry.k8s.io 52、gcr.io 25。每個映像檔層從快取讀取約 1 ms。
+- `install.sh` 花的時間和 VM 上已經有映像檔時（上表 410 秒）差不多。沒有快取的話，全部從外網下載通常要 20–40 分鐘，
+  還可能被 Docker Hub 限流。
+- 這次 `sim-up.sh` 執行到 `cgu-01` 時被中斷（執行它的工作階段結束），Argo CD 在叢集裡繼續部署；
+  重新執行 `install.sh` 接手後，等完剩下的層並建好測試帳號。所以總時間可以參考，但少了中斷期間各層的個別時間。
+- `nvcr.io` 沒有快取，NVIDIA device plugin 的映像檔仍然從外網下載（只有一個，很小）。
+
 **手動逐層部署**：要觀察每一層時，可以不用 install.sh，改成照舊在 UI 依序按 SYNC。這時要先套用
 `argocd-cm-patch.yaml`，再把 Application 的 `automated` 拿掉。
 
@@ -382,6 +401,9 @@ namespace 共享區都掛在模擬 NFS 上。整個叢集裡找不到任何正�
 2026-12-22 用 `kubeadm reset` 清空叢集後重新安裝：`install.sh` 一個指令、410 秒全部 Synced / Healthy，
 webhook CA 由 PreSync hook 自動建立，不需要手動步驟。
 
+同一天再刪掉 VM 上所有映像檔，用 `sim-up.sh --reset` 從頭重建：映像檔全部從主機快取下載，約 9 分鐘完成，
+包含 K8s、Argo CD、11 層部署和測試帳號，詳見第 7 節。
+
 ---
 
 ## 11. CI/CD（GitHub Actions + Argo CD）
@@ -420,7 +442,7 @@ push 到 argocd-10-layers
 
 | # | 項目 | 做法 | 預期效益 | 備註 |
 |---|---|---|---|---|
-| 1 | 映像檔快取 | ✅ 腳本已完成：`registry-cache.sh`、`warm-cache.py`，見第 10 節。⚠ 還要用 sudo 開防火牆 port 並開 linger，在那之前 VM 連不到快取，仍然從外網下載 | 全新 VM 不必再從外網下載 Kubeflow 的映像檔，也不會被 Docker Hub 限流 | 需要 root 做一次 |
+| 1 | ~~映像檔快取~~ | ✅ 已完成並實測：`registry-cache.sh`、`warm-cache.py`，見第 10 節；VM 上沒有映像檔時，從零到全部完成約 9 分鐘（第 7 節） | 全新 VM 不必再從外網下載 Kubeflow 的映像檔，也不會被 Docker Hub 限流 | 防火牆 port 和 linger 要用 root 做一次 |
 | 2 | 預先做好的 VM 範本 | 做一個已經裝好 containerd 1.7、kubeadm 1.26.15，也預先下載好映像檔的 qcow2 範本，建 VM 時直接複製 | 建 VM 加 kubeadm init 壓到約 2–3 分鐘，不用重灌 Ubuntu 和跑 apt | 主機專用，不放進 repo |
 | 3 | openldap 平行啟動 | 在 `sim-patches.yaml` 把 openldap StatefulSet 的 `podManagementPolicy` 改成 `Parallel` | `cgu-02-auth` 是最慢的一層（144 秒），約可省 1–2 分鐘 | 只在模擬環境，不改 `example/` |
 | 4 | 合併互不相依的層 | 06（user-kserve）、07（cgu）、09（nvidia-device-plugin）放到同一個 wave | 約省 40 秒（每次換 wave 要等 10–20 秒） | 會偏離原本 10 層的順序，效益小 |
