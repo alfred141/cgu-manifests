@@ -1,69 +1,220 @@
-# Argo CD: cgu-manifests in 10 layers (simulation cluster)
+# Argo CD：以 10 層 Application 部署 cgu-manifests（模擬環境）
 
-Argo CD (v2.12.13, on the K8s 1.26.15 VM cluster) deploys this repo as 10 Applications, plus one
-for simulation storage. The layers follow the sections of `example/kustomization.yaml`. The Applications
-read the manifests from branch `cgu-2.0-2026H3-Lance`, which is `REVISION` in `gen.py`. This directory
-holds only the Argo CD definitions; no existing file in the repo is changed.
+這個目錄是用 Argo CD 部署本 repo 的設定。`example/kustomization.yaml` 依原本的分段註解拆成
+**10 個 Application**，另外加一個模擬環境專用的 NFS 儲存。repo 裡原有的檔案一個都沒改，`apply.sh` 和
+`example/` 照常可用。
 
-| File | What it is |
-|---|---|
-| `gen.py` | Generates `out/`: AppProject `cgu-sim` + one Application per layer (sync-wave 0–9) + `cgu-sim-storage` |
-| `sim-patches.yaml` | Simulation-only kustomize patches (production NFS/QNAP → sim), carried in the Applications |
-| `verify.py` | Offline check: the layers render exactly `kustomize build example` (585 objects); no production address left |
-| `argocd-cm-patch.yaml` | Global ignore rules (caBundle, aggregated ClusterRoles) |
-| `sim-nfs.sh` | NFS server on k8s-master, standing in for the QNAP: `192.168.123.11:/srv/nfs/shared` |
-| `host-egress-guard.sh` | (root) host firewall: VMs may not reach 120.126.23.0/24 or 10.100.0.0/16 |
+- Argo CD 版本：v2.12.13，是官方支援 K8s 1.26 的最後一版
+- 測試叢集：K8s 1.26.15，3 台 VM，詳見「測試環境」
+- Application 讀取的部署來源：`https://github.com/wycc/cgu-manifests.git`，分支 `cgu-2.0-2026H3-Lance`，
+  設定在 `gen.py` 的 `REPO` / `REVISION`
 
-Change something: edit `gen.py` / `sim-patches.yaml` → `python3 gen.py && python3 verify.py` → `kubectl apply -f out/`.
+---
 
-## Sync policy
+## 1. 10 層怎麼分
 
-All Applications use **manual sync** (no `automated`): a new commit shows as OutOfSync, and nothing
-changes until someone presses SYNC. There is no resources-finalizer, so deleting an Application never
-deletes what it deployed.
+每個 Application 就是 `example/kustomization.yaml` 清單裡的一段，所有段落加起來等於整份清單。
 
-## Production references neutralised (sim-patches.yaml)
-
-| Object | In Git | In the sim |
+| `example/kustomization.yaml` 的段落 | Application | 物件數 |
 |---|---|---|
-| `kubeflow/qnap-config` | production QNAP IP + login (base64) | 192.168.123.11, dummy login |
-| `ldap/backend-deployment` volume `groupshare-storage` | NFS 120.126.23.7:/kflow_dev/shared (rw) | 192.168.123.11:/srv/nfs/shared |
-| `kf-storage/groupshare-nfs-defaults`, `namespace-share-nfs-defaults` | 120.126.23.7:/kflow_dev/shared(/_namespaces) | sim NFS |
-| `kubeflow/jupyter-web-app-config` `sample_pv.yaml` (+ mounted over the image's copy) | NFS 120.126.23.246 | sim NFS |
+| `# Cert-Manager` | `cgu-00-cert-manager` | 47 |
+| `# Istio` + `cluster-local-gateway` | `cgu-01-istio` | 68 |
+| `# OIDC Authservice` + `# Dex`（ldap、ldap-backend、ldap-server、pod-killer） | `cgu-02-auth` | 49 |
+| `# KNative` | `cgu-03-knative` | 155 |
+| `# Kubeflow namespace` / `Roles` / `Istio Resources` | `cgu-04-kubeflow-common` | 11 |
+| `# Katib` 到 `# Training Operator` | `cgu-05-kubeflow-apps` | 160 |
+| `# User namespace` + `# KServe` | `cgu-06-user-kserve` | 49 |
+| `# cgu` 的前 4 個（monitor、qnap-controller、daemonset_watcher、notebook-external-access-controller） | `cgu-07-cgu` | 23 |
+| `# cgu` 的後 2 個（groupshare、namespace_share） | `cgu-08-cgu-storage` | 22 |
+| apply.sh 的 `helm upgrade nvdp`（0.15.1，參數相同） | `cgu-09-nvidia-device-plugin` | 21 |
+| （模擬環境專用）nfs-subdir-external-provisioner | `cgu-sim-storage` | 7 |
 
-Simulation-only changes: pod-killer Service LoadBalancer → ClusterIP; ServiceMonitor removed (no
-Prometheus Operator CRD); `pullimage` scaled to 0 (as on .6). Namespaces `cgu` and `kf-storage`, which
-the repo uses but never defines, are created by the Applications (`CreateNamespace=true`).
+和原本清單只有兩處不同：
+- `cluster-local-gateway` 原本寫在 `# KNative` 段，移到 Istio 那一層，因為它是 Istio 的 gateway。
+- `# cgu` 拆成兩層：groupshare 和 namespace_share 的 webhook 要先執行 `bootstrap.sh secrets` 才起得來，
+  所以獨立成最後一層。
 
-**Never run `apply.sh`, `qnap.sh`, `addqnap.py`, `preserve_live_state.py`, `bootstrap.sh nfs` or `check.sh` with the repo's
-`env.ini` against the sim**: they write the production QNAP address and password into the cluster, or
-mount the production NAS.
+分層的好處：
+- 部署順序可以控制，前一層 Healthy 才同步下一層。
+- 出問題時，UI 上直接看得出是哪一層。
+- 可以只同步改到的那一層。
 
-## When you want to deploy (in this order)
+代價：新增元件或 Kubeflow 升級改了目錄名稱時，`gen.py` 也要跟著改，見第 4 節。
 
-1. `sudo bash argocd/host-egress-guard.sh` (once)
-2. SYNC `cgu-sim-storage` (StorageClass `nfs-client`, default)
-3. SYNC `cgu-00` … `cgu-07` one at a time; wait for Healthy before the next
-4. Before `cgu-08-cgu-storage`: `bash cgu/groupshare/scripts/bootstrap.sh secrets` (from the repo root)
-   (webhook CA Secrets; only talks to the cluster)
-5. SYNC `cgu-08`, then `cgu-09` (no GPUs in the sim: the plugin pods do not schedule)
+---
 
-## Things to know
+## 2. apply.sh 的每一步在這裡怎麼處理
 
-- **The qnap-config patch must be in place before the first sync of `cgu-07`.** qnap-controller copies
-  qnap-config into Secret `qnap` in every Profile namespace, and it can only *create* Secrets, never
-  update them. If a `qnap` Secret ever holds production values, delete it; the controller will recreate it.
-- **The namespace-share PodDefault is injected into every pod in a Profile namespace**, not only into
-  Notebooks. That is why its ConfigMap must point at the sim NFS.
-- **There is no external entry point to the Kubeflow UI.** `istio-ingressgateway` is ClusterIP, and only
-  `apply.sh` sets the production externalIP. Use
-  `kubectl -n istio-system port-forward svc/istio-ingressgateway 8080:12345` (the CGU gateway Service uses port 12345, not 80) instead.
-- **Some images are closed source and not audited:** `ldap_backend`, pod-killer, and the custom
-  notebook-controller and pvcviewer-controller. The egress guard is the backstop that stops them reaching production.
+在 Argo CD 下，**apply.sh 不執行**。它做的事分散到下面這些地方：
 
-## Test login (sim only)
+| apply.sh 做的事 | 在 Argo CD 下 |
+|---|---|
+| 用 `env.ini` 的 QNAP IP 和路徑，以 `sed` 改寫 groupshare、namespace-share、ldap-backend 的 YAML | **`sim-patches.yaml`** 的 kustomize patch，同步時才套上，不改 repo 檔案 |
+| `kustomize build example \| preserve_live_state.py \| kubectl apply`，重試 15 次 | **Argo CD 同步**，分 10 層，內建重試 |
+| `preserve_live_state.py` 保留叢集自己管理的欄位 | **`argocd-cm-patch.yaml`** 的忽略規則，加上 Application 的 `ignoreDifferences`、PVC 的 `Prune=false,Delete=false` |
+| `helm upgrade nvdp` | **`cgu-09-nvidia-device-plugin`** Application |
+| 用 env.ini 帳密 `kubectl patch cm qnap-config` | **`sim-patches.yaml`** 的 patch，模擬環境放假帳密 |
+| `addqnap.py` | **不需要**，qnap-controller 會自動在每個 Profile namespace 建立 Secret `qnap` |
+| `bootstrap.sh nfs` | **部署前手動做一次**，模擬環境用 `sim-nfs.sh` |
+| `bootstrap.sh secrets` | **部署前手動做一次**，CA 私鑰不該放進 Git |
+| `bootstrap.sh vwc` / `webhook`、`check.sh` | **不需要**，改看 Argo CD 的 health 狀態 |
+| istio-ingressgateway 設定 externalIP | **模擬環境不做**，改用 port-forward，見第 8 節 |
 
-LDAP user `cn=user,ou=users,dc=example,dc=org`, mail `user@example.com`, which owns Profile
-`kubeflow-user-example-com`. It was added by hand with `ldapadd`, together with `ou=Groups`, which Dex's
-groupSearch needs. Log in as `user`; the password is in `.sim-user-password` (mode 600, git-ignored). The entry is not in
-Git: if the openldap PVCs are deleted, add it again.
+---
+
+## 3. 檔案說明
+
+| 檔案 | 說明 |
+|---|---|
+| **`gen.py`** | 產生器。把 10 層寫成 Python 清單，每層產生一個 Application YAML。每個 Application 的設定：<br>• 讀 `REPO` / `REVISION`<br>• 手動同步<br>• `ServerSideApply`：kserve 的 CRD 超過 262 KB，client-side apply 放不下<br>• `SkipDryRunOnMissingResource`、`CreateNamespace`、重試 10 次<br>• 帶上 `example/` 原本的 image 改名，以及 `sim-patches.yaml` 的模擬值<br>NVIDIA plugin 的 MPS 設定直接讀 repo 根目錄的 `mps.config` / `nomps.config`。 |
+| **`out/`** | `gen.py` 的輸出：1 個 AppProject `cgu-sim` 和 11 個 Application，實際套用到叢集的就是這些。**不要直接改**，要改 `gen.py` 或 `sim-patches.yaml`。 |
+| **`sim-patches.yaml`** | **取代 env.ini**。以元件目錄分組，把指向正式環境的值換成模擬值，見第 6 節；另外做幾個模擬環境才需要的調整。 |
+| **`verify.py`** | 離線驗證，不需要連叢集。它照 Argo CD 的方式，把 image 和 patch 寫進每個來源的 kustomization 後 build，然後檢查三件事：<br>① 不含模擬 patch 時，10 層合起來和 `kustomize build example` 完全相同（585 個物件）<br>② 每個模擬 patch 都真的改到物件；kustomize 遇到對不上的 patch 不會報錯<br>③ 最終輸出沒有任何正式環境位址<br>需要 kustomize v5.4.2，和 Argo CD 2.12 內建的版本相同。 |
+| **`argocd-cm-patch.yaml`** | **取代 `preserve_live_state.py`**。Argo CD 的全域忽略規則，列出由叢集自己管理、不算差異的欄位：<br>• webhook 和 CRD 的 caBundle（cert-manager 注入）<br>• aggregated ClusterRole 的 rules<br>• cert-manager 改寫的時間格式（`9600h` → `9600h0m0s`）<br>• K8s 1.26 自動補在 StatefulSet `volumeClaimTemplates` 的 `apiVersion/kind`<br>少了它，Argo CD 會一直顯示 OutOfSync。 |
+| **`sim-nfs.sh`** | 在 k8s-master 架 NFS server（`192.168.123.11:/srv/nfs/shared`，含 `_namespaces/`），代替正式的 QNAP。 |
+| **`host-egress-guard.sh`** | 用 root 在 VM 所在的主機執行。以 nftables 擋住 VM 連往正式網段 120.126.23.0/24 和 10.100.0.0/16，並安裝成開機自動啟用的 systemd 服務。這是最後一道防線：萬一 patch 漏了，或閉源映像內部寫死了正式位址，也連不出去。 |
+| **`.gitignore`** | 排除測試帳號密碼檔 `.sim-user-password` 和 Python 快取。 |
+
+---
+
+## 4. 修改流程
+
+| 要改的東西 | 改哪裡 | Argo CD 會自動看到嗎 |
+|---|---|---|
+| 元件目錄裡的內容（如 `cgu/groupshare/...`、`apps/jupyter/...`），包括新增 manifest 並寫進該目錄的 kustomization.yaml | 原本的檔案，push 到 `REVISION` 分支 | ✅ 會，UI 顯示 OutOfSync |
+| `example/kustomization.yaml` 本身（新增或移除元件、改 patch、改 image tag）、Kubeflow 升級改目錄名稱 | 原本的檔案，**`gen.py` 也要跟著改** | ❌ 不會，Application 沒有讀這個檔 |
+| 模擬環境的值 | `sim-patches.yaml` | 重新產生後才會生效 |
+
+改完 `gen.py` 或 `sim-patches.yaml` 後執行：
+
+```
+cd argocd
+python3 gen.py && python3 verify.py      # verify.py 要顯示 RESULT: OK
+kubectl apply -f out/
+```
+
+然後到 Argo CD UI 按 SYNC。
+
+---
+
+## 5. 同步政策
+
+- **所有 Application 都是手動同步**，沒有設定 `automated`。repo 有新的 commit 時只會顯示 OutOfSync，
+  要有人按 SYNC 才會套用。
+- **沒有 resources-finalizer**：刪除 Application 不會刪除它部署的東西。
+- **PVC 有 `Prune=false,Delete=false`**：Argo CD 永遠不會刪除 PVC。
+
+---
+
+## 6. 已替換掉的正式環境設定（sim-patches.yaml）
+
+| 物件 | Git 裡的值 | 模擬環境 |
+|---|---|---|
+| `kubeflow/qnap-config` | 正式 QNAP IP 和帳密（base64） | 192.168.123.11、假帳密 |
+| `ldap/backend-deployment` 的 volume `groupshare-storage` | NFS 120.126.23.7:/kflow_dev/shared（讀寫） | 192.168.123.11:/srv/nfs/shared |
+| `kf-storage/groupshare-nfs-defaults`、`namespace-share-nfs-defaults` | 120.126.23.7:/kflow_dev/shared(/_namespaces) | 模擬 NFS |
+| `kubeflow/jupyter-web-app-config` 的 `sample_pv.yaml`，並掛載蓋過映像內建的同名檔 | NFS 120.126.23.246 | 模擬 NFS |
+
+模擬環境另外做的調整：
+- pod-killer Service 從 LoadBalancer 改成 ClusterIP。
+- 刪除 ServiceMonitor，因為沒有 Prometheus Operator CRD。
+- `pullimage` 縮成 0，和正式環境 .6 相同。
+- 刪除兩個 openldap Ingress：沒有 ingress controller，主機名稱也只是 `*.example`。
+
+repo 有用到但沒有定義的 namespace `cgu` 和 `kf-storage`，由 Application 的 `CreateNamespace=true` 建立。
+
+> **注意**：`cgu/qnap-controller/deployment.yaml` 裡的 `qnap-config` 存的是正式 QNAP 的帳密。
+> base64 只是編碼，等於公開在 GitHub 上，建議更換密碼。
+
+**在模擬環境絕對不要搭配 repo 的 `env.ini` 執行** `apply.sh`、`qnap.sh`、`addqnap.py`、
+`preserve_live_state.py`、`bootstrap.sh nfs`、`check.sh`。它們會把正式 QNAP 的位址和密碼寫進叢集，
+或直接掛載正式的 NAS。
+
+---
+
+## 7. 部署順序
+
+1. **主機防火牆**：`sudo bash argocd/host-egress-guard.sh`，只要做一次。
+2. **模擬 NFS**：`bash argocd/sim-nfs.sh`，只要做一次。
+3. **套用 Argo CD 設定**：
+   ```
+   kubectl -n argocd patch cm argocd-cm --type merge --patch-file argocd/argocd-cm-patch.yaml
+   kubectl apply -f argocd/out/
+   ```
+4. **SYNC `cgu-sim-storage`**：建立預設 StorageClass `nfs-client`。
+5. **依序 SYNC `cgu-00` 到 `cgu-07`**：每層 Healthy 之後才同步下一層。istio、knative 剛開始出現 webhook 錯誤時，
+   Argo CD 會自動重試。
+6. **同步 `cgu-08` 之前**，在 repo 根目錄執行：`bash cgu/groupshare/scripts/bootstrap.sh secrets`
+   - 它只用 openssl 產生 CA，再用 kubectl 寫進目前的叢集，不讀 env.ini，也不連 NFS。
+   - 需要 `kubeflow` namespace 已經存在。
+   - 忘了先做也沒關係，事後補做，webhook pod 就會起來。
+7. **SYNC `cgu-08`，然後 `cgu-09`**：模擬環境沒有 GPU，plugin 的 pod 不會排程，這是正常的。
+
+---
+
+## 8. 需要知道的事
+
+- **qnap-config 的 patch 一定要在第一次同步 `cgu-07` 之前就位。** qnap-controller 會把 qnap-config 複製成每個
+  Profile namespace 裡的 Secret `qnap`，而且它只會*建立*、不會*更新* Secret。如果某個 `qnap` Secret 曾經
+  寫入正式環境的值，要手動刪掉，controller 會重新建立。
+- **namespace-share 的 PodDefault 會掛到 Profile namespace 裡的每一個 pod**，不只是 Notebook，所以它的
+  ConfigMap 一定要指向模擬 NFS。
+- **Kubeflow UI 沒有對外入口。** `istio-ingressgateway` 是 ClusterIP，只有 apply.sh 會設定正式 externalIP。
+  請用 port-forward，注意 CGU 的 gateway Service 用的是 12345 埠，不是 80：
+  ```
+  kubectl -n istio-system port-forward svc/istio-ingressgateway 8080:12345
+  ```
+  從其他電腦透過 SSH 隧道同時開 Argo CD 和 Kubeflow 時，遠端的 kubectl 要寫完整路徑，因為本機 shell 會先展開 `~`：
+  ```
+  ssh -L 8443:192.168.123.11:30443 -L 8080:localhost:8080 <user>@<主機> \
+    /home/<user>/.local/bin/kubectl -n istio-system port-forward svc/istio-ingressgateway 8080:12345
+  ```
+  然後開 Argo CD https://localhost:8443、Kubeflow http://localhost:8080。
+- **第一次開 Notebook 會出現 `[400] ... PodInitializing`**：這不是錯誤。`cguaicadmin/remote-desktop` 映像
+  解壓後約 19 GB，每台 worker 第一次要等下載和解壓，大約 2 分鐘。
+- **有幾個閉源映像沒有被檢查過內部行為**：`ldap_backend`、pod-killer、客製的 notebook-controller 和
+  pvcviewer-controller。主機防火牆就是為了防範它們。
+- **叢集內 Service 的 ClusterIP 也落在 10.100.x.x**：kubeadm 預設的 Service 網段是 10.96.0.0/12。這些位址和正式環境
+  無關，在節點內部就轉送掉，不受主機防火牆影響。
+
+---
+
+## 9. 只存在於叢集、不在 Git 裡的東西
+
+重建叢集時要重做這些：
+
+| 項目 | 怎麼建立的 |
+|---|---|
+| groupshare webhook CA（`kubeflow/groupshare-webhook-ca-2026`、`groupshare-webhook-trust`） | `bootstrap.sh secrets` |
+| Argo CD 的全域忽略規則 | `kubectl patch cm argocd-cm ... argocd-cm-patch.yaml` |
+| LDAP 測試帳號 `user` 和 `ou=Groups` | 手動 `ldapadd`，見下方 |
+| Argo CD admin 密碼 | 安裝 Argo CD 時產生，存在 Secret `argocd-initial-admin-secret` |
+
+### 測試登入帳號（模擬環境）
+
+- LDAP 帳號：`cn=user,ou=users,dc=example,dc=org`，mail 是 `user@example.com`，所以會成為 Profile
+  `kubeflow-user-example-com` 的 owner。
+- 同時建立了 `ou=Groups`，因為 Dex 的 groupSearch 需要它。
+- 登入帳號是 `user`，密碼存在本機的 `argocd/.sim-user-password`。這個檔案的權限是 600，並且被 git 排除。
+- 如果 openldap 的 PVC 被刪掉，要重新加一次。
+- `ldap_backend` 有自己的使用者資料庫，pod-killer 每天 02:30 會呼叫它做刪除檢查。如果帳號突然不能登入，
+  可能是被清掉了。
+
+---
+
+## 10. 測試環境
+
+驗證用的叢集建在一台 RHEL 10 主機（24 核 / 125 GB）上的 3 台 KVM VM。網路是 libvirt NAT
+`192.168.123.0/24`。建立 VM 和叢集的腳本是主機專用的，沒有放進 repo。
+
+| VM | IP | CPU / 記憶體 / 磁碟 | 角色 |
+|---|---|---|---|
+| k8s-master | 192.168.123.11 | 4 / 8 GB / 80 GB | control-plane，也是模擬 NFS server |
+| k8s-worker1 | 192.168.123.12 | 6 / 24 GB / 300 GB | worker |
+| k8s-worker2 | 192.168.123.13 | 6 / 24 GB / 300 GB | worker |
+
+- Ubuntu 24.04、kubeadm K8s 1.26.15、containerd 1.7.29、Flannel，pod 網段 10.244.0.0/16
+- Argo CD v2.12.13，UI 在 NodePort 30443
+
+驗證結果：11 個 Application 全部 Synced / Healthy，可以登入 Kubeflow，可以建立 Notebook。Notebook 的家目錄和
+namespace 共享區都掛在模擬 NFS 上。整個叢集裡找不到任何正式環境位址。
