@@ -374,6 +374,15 @@ bash ~/k8s-vms/sim-up.sh --reset    # 先清空叢集（kubeadm reset、模擬 N
 - VM 的 containerd 透過 `/etc/containerd/certs.d/<registry>/hosts.toml` 先找快取；快取連不到時自動改從原本的 registry 下載，
   所以快取停掉只會變慢，不會失敗。
 - 快取的資料放在 `~/k8s-vms/registry-cache/`，不會過期（proxy TTL 0）。
+- **網路斷線後拉映像檔卡住**：快取正在從上游下載某個映像檔層時網路斷了，那個下載會卡住，之後要同一個層的請求也會一直等，
+  Pod 停在 `ContainerCreating`／`Pulling`（2026-12-22 實際遇到：新的 cgu-monitor 映像檔卡了 13 分鐘）。
+  處理方式：重新啟動對應的快取，再刪掉卡住的 Pod 讓它重拉：
+  ```
+  systemctl --user restart registry-cache-ghcr.io   # 依映像檔來源換成 docker.io / gcr.io / quay.io / registry.k8s.io
+  kubectl -n <namespace> delete pod <卡住的 Pod>
+  ```
+  確認是不是快取卡住：`curl -o /dev/null -w '%{size_download} %{time_total}\n' -m 30 http://192.168.123.1:5004/v2/<repo>/blobs/<digest>`，
+  已快取的層會在 1 秒內傳完。
 - `python3 ~/k8s-vms/warm-cache.py` 把叢集正在用的映像檔先抓進快取；加 `--notebooks` 連 Notebook 映像檔
   （每個數 GB）一起抓。
 - **還沒做下面這兩行之前，VM 連不到快取**（firewalld 的 libvirt zone 擋住），containerd 會改從外網下載，
