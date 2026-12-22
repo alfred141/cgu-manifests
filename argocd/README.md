@@ -9,6 +9,7 @@
 - Application 讀取的部署來源：`https://github.com/alfred141/cgu-manifests.git`，分支 `argocd-10-layers`，
   設定在 `gen.py` 的 `REPO` / `REVISION`
 - **CI/CD**：push 到 `argocd-10-layers` 後由 GitHub Actions 檢查、建置映像檔，Argo CD 自動部署，見第 11 節
+- **一個指令安裝**：`bash argocd/install.sh`，從空叢集約 7 分鐘全部 Healthy，見第 7 節；還能再加速的地方見第 12 節
 
 ---
 
@@ -239,6 +240,28 @@ bash argocd/install.sh
 
 模擬環境沒有 GPU，所以 `cgu-09` 的 plugin pod 不會排程，這是正常的。
 
+**實測：從空叢集一個指令裝好（2026-12-22）**
+
+先在 3 台 VM 執行 `kubeadm reset`，再用 `cluster-up.sh` 重建 K8s 和 Argo CD，接著執行 `bash argocd/install.sh`。
+中間完全沒有手動操作，**410 秒**後全部 11 層都是 Synced / Healthy。
+
+| 層 | 變成 Healthy（從 install.sh 開始算） |
+|---|---|
+| cgu-sim-storage | +21s |
+| cgu-00-cert-manager | +52s |
+| cgu-01-istio | +62s |
+| cgu-02-auth | +206s（最慢：openldap 3 個 pod 依序啟動，各重啟一次） |
+| cgu-03-knative / cgu-04-kubeflow-common | +247s |
+| cgu-05-kubeflow-apps | +329s |
+| cgu-06-user-kserve | +349s |
+| cgu-07-cgu | +369s |
+| cgu-08-cgu-storage | +400s（PreSync hook 13 秒完成，webhook CA 自動注入） |
+| cgu-09-nvidia-device-plugin | +410s |
+
+- 這次 VM 上還留著映像檔，所以時間偏快。換成全新 VM 時，大部分時間會花在下載映像檔，見第 12 節。
+- 剛裝完時 `cgu-root` 可能短暫顯示 OutOfSync，原因是 Argo CD 還留著 `cgu-09` 變更前的比對結果。
+  實際設定和 git 一致，強制重新整理（hard refresh）後就是 Synced。
+
 **手動逐層部署**：要觀察每一層時，可以不用 install.sh，改成照舊在 UI 依序按 SYNC。這時要先套用
 `argocd-cm-patch.yaml`，再把 Application 的 `automated` 拿掉。
 
@@ -311,6 +334,9 @@ bash argocd/install.sh
 驗證結果：11 個 Application 全部 Synced / Healthy，可以登入 Kubeflow，可以建立 Notebook。Notebook 的家目錄和
 namespace 共享區都掛在模擬 NFS 上。整個叢集裡找不到任何正式環境位址。
 
+2026-12-22 用 `kubeadm reset` 清空叢集後重新安裝：`install.sh` 一個指令、410 秒全部 Synced / Healthy，
+webhook CA 由 PreSync hook 自動建立，不需要手動步驟。
+
 ---
 
 ## 11. CI/CD（GitHub Actions + Argo CD）
@@ -340,3 +366,21 @@ push 到 argocd-10-layers
   刪掉，改回原本的 Docker Hub 映像檔，然後 `python3 argocd/gen.py` 並 commit。
 - **第一次接上叢集**：`kubectl apply -f argocd/root-app.yaml`。之後 Argo CD 的設定都由 git 管理。
 - 模擬叢集在 NAT 後面，GitHub 的 webhook 打不進來，所以靠 Argo CD 輪詢，最多約 3 分鐘才會開始同步。
+
+---
+
+## 12. 可以再優化的地方（尚未實作）
+
+依效益排序。目前 Argo CD 部署本身已經只要約 7 分鐘，剩下的時間大多花在下載映像檔和建 VM。
+
+| # | 項目 | 做法 | 預期效益 | 備註 |
+|---|---|---|---|---|
+| 1 | 映像檔快取 | 在主機架 pull-through cache（registry 或 zot），3 台 VM 的 containerd 都設成先找這個 mirror | 全新 VM 下載 Kubeflow 一百多個映像檔通常要 20–40 分鐘；有快取後每個映像檔只從外網下載一次，也不會被 Docker Hub 限流 | 主機防火牆要開一個 port，需要 sudo |
+| 2 | 預先做好的 VM 範本 | 做一個已經裝好 containerd 1.7、kubeadm 1.26.15，也預先下載好映像檔的 qcow2 範本，建 VM 時直接複製 | 建 VM 加 kubeadm init 壓到約 2–3 分鐘，不用重灌 Ubuntu 和跑 apt | 主機專用，不放進 repo |
+| 3 | openldap 平行啟動 | 在 `sim-patches.yaml` 把 openldap StatefulSet 的 `podManagementPolicy` 改成 `Parallel` | `cgu-02-auth` 是最慢的一層（144 秒），約可省 1–2 分鐘 | 只在模擬環境，不改 `example/` |
+| 4 | 合併互不相依的層 | 06（user-kserve）、07（cgu）、09（nvidia-device-plugin）放到同一個 wave | 約省 40 秒（每次換 wave 要等 10–20 秒） | 會偏離原本 10 層的順序，效益小 |
+| 5a | 一個指令從零到好 | 用 `make sim-up` 之類的指令，把 `cluster-up.sh` 和 `install.sh` 串起來 | 重建只要一個指令 | |
+| 5b | 自動建立測試資料 | 加一個只在模擬環境用的 Job，自動建好 LDAP 帳號 `user`、`ou=Groups` 和測試 Notebook | 重建後不用手動 `ldapadd` | 密碼不能寫進 git |
+| 5c | 修掉 OutOfSync 的小狀況 | `install.sh` 結束前對 `cgu-root` 做一次 hard refresh | 裝完不會短暫顯示 OutOfSync | |
+
+建議先做 1 和 5：它們讓每次重建都很快，也不用再手動補東西，而且都不會改到正式環境的設定。
