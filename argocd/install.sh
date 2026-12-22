@@ -42,6 +42,11 @@ bash "$HERE/sim-nfs.sh" >/dev/null
 log "argocd-cm: ignore rules and Application health check"
 kubectl -n argocd patch cm argocd-cm --type merge --patch-file "$HERE/argocd-cm-patch.yaml" >/dev/null
 
+# 4b. LDAP admin password Secret ldap-admin (not in git; from argocd/.sim-ldap-admin-password),
+#     needed before cgu-02-auth (openldap, openldap-ltb-passwd, Dex)
+log "LDAP admin Secret (sim-ldap-secret.sh)"
+bash "$HERE/sim-ldap-secret.sh" >/dev/null
+
 # 5. the root Application; it syncs argocd/out from git, wave by wave
 log "root Application cgu-root"
 kubectl apply -f "$HERE/root-app.yaml" >/dev/null

@@ -72,8 +72,8 @@ cgu-manifests/
 └── README_orig.md、LICENSE      ← 官方原始 README 與授權
 ```
 
-> ⚠ `env.ini*` 已移出 git，正式值改放在 GitHub Environments（Secrets：`MASTER_IP`、`QNAP_IP`、`QNAP_USERNAME`、`QNAP_PASSWORD`；Variables：`QNAP_MOUNT`、`QNAP_SHARED_NAMESPACE`、`QNAP_NFS_DEPLOYMENT`、`APPLY_SKIP_NAMESPACES`），由 `.github/workflows/cgu-deploy.yml` 產生 `env.ini`。但舊的 commit 仍看得到原本的密碼，必須到 QNAP 更換。`cgu/qnap-controller/deployment.yaml` 的 `qnap-config` 已改成空值。
-> ⚠ `common/dex/overlays/ldap-server/ldap-helm.yaml`（LDAP 管理員密碼）與 `common/dex/overlays/ldap/config-map.yaml`（`bindPW`）仍是明文密碼，見 [docs/README.md 的待處理事項](../docs/README.md#待處理事項)。
+> ⚠ `env.ini*` 已移出 git，正式值改放在 GitHub Environments（Secrets：`MASTER_IP`、`QNAP_IP`、`QNAP_USERNAME`、`QNAP_PASSWORD`、`LDAP_ADMIN_PASSWORD`；Variables：`QNAP_MOUNT`、`QNAP_SHARED_NAMESPACE`、`QNAP_NFS_DEPLOYMENT`、`APPLY_SKIP_NAMESPACES`），由 `.github/workflows/cgu-deploy.yml` 產生 `env.ini`。但舊的 commit 仍看得到原本的密碼，必須到 QNAP 更換。`cgu/qnap-controller/deployment.yaml` 的 `qnap-config` 已改成空值。
+> ⚠ LDAP 管理員密碼已移出目前的檔案：改由叢集上的 Secret `ldap-admin`（namespace `default` 和 `auth`）提供，正式環境由 `apply.sh` 從 `env.ini` 的 `LDAP_ADMIN_PASSWORD` 寫入，模擬環境由 `sim-ldap-secret.sh` 寫入。舊的 commit 和 `ldap_backend` 映像檔裡仍看得到原本的密碼，見 [docs/README.md 的待處理事項](../docs/README.md#待處理事項)。
 
 ---
 
@@ -120,6 +120,7 @@ cgu-manifests/
 | `preserve_live_state.py` 保留叢集自己管理的欄位 | **`argocd-cm-patch.yaml`** 的忽略規則，加上 Application 的 `ignoreDifferences`、PVC 的 `Prune=false,Delete=false` |
 | `helm upgrade nvdp` | **`cgu-09-nvidia-device-plugin`** Application |
 | 用 env.ini 帳密 `kubectl patch cm qnap-config` | **`sim-patches.yaml`** 的 patch，模擬環境放假帳密 |
+| 用 env.ini 的 `LDAP_ADMIN_PASSWORD` 建立 Secret `ldap-admin`（`default`、`auth`） | **`sim-ldap-secret.sh`**（`install.sh` 在建立 root Application 前執行），密碼來自 `.sim-ldap-admin-password`；Secret 不在 git、沒有 Argo CD 追蹤標籤 |
 | `addqnap.py` | **不需要**，qnap-controller 會自動在每個 Profile namespace 建立 Secret `qnap` |
 | `bootstrap.sh nfs` | **部署前手動做一次**，模擬環境用 `sim-nfs.sh` |
 | `bootstrap.sh secrets` | **自動**：`cgu-08` 的 PreSync hook（`bootstrap/groupshare-ca/`）在叢集內產生，CA 私鑰不進 Git |
@@ -138,14 +139,15 @@ cgu-manifests/
 | **`sim-images.yaml`** | 模擬環境專用的映像檔覆寫，由 `images.yml` workflow 自動維護（格式：`原本的名稱=ghcr.io/...:tag`）。正式環境的 YAML 不受影響；`verify.py` 比對 `example/` 時會排除這些。 |
 | **`set-sim-image.py`** | 更新 `sim-images.yaml` 的小工具，workflow 用它寫入新 tag，也可以手動用來回滾。 |
 | **`sim-patches.yaml`** | **取代 env.ini**。以元件目錄分組，把指向正式環境的值換成模擬值，見第 6 節；另外做幾個模擬環境才需要的調整。 |
-| **`verify.py`** | 離線驗證，不需要連叢集。它照 Argo CD 的方式，把 image 和 patch 寫進每個來源的 kustomization 後 build，然後檢查三件事：<br>① 不含模擬 patch 時，10 層合起來和 `kustomize build example` 完全相同（585 個物件）<br>② 每個模擬 patch 都真的改到物件；kustomize 遇到對不上的 patch 不會報錯<br>③ 最終輸出沒有任何正式環境位址<br>需要 kustomize v5.4.2，和 Argo CD 2.12 內建的版本相同。 |
+| **`verify.py`** | 離線驗證，不需要連叢集。它照 Argo CD 的方式，把 image 和 patch 寫進每個來源的 kustomization 後 build，然後檢查三件事：<br>① 不含模擬 patch 時，10 層合起來和 `kustomize build example` 完全相同（583 個物件）<br>② 每個模擬 patch 都真的改到物件；kustomize 遇到對不上的 patch 不會報錯<br>③ 最終輸出沒有任何正式環境位址<br>需要 kustomize v5.4.2，和 Argo CD 2.12 內建的版本相同。 |
 | **`argocd-cm-patch.yaml`** | **取代 `preserve_live_state.py`**。Argo CD 的全域忽略規則，列出由叢集自己管理、不算差異的欄位：<br>• webhook 和 CRD 的 caBundle（cert-manager 注入）<br>• aggregated ClusterRole 的 rules<br>• cert-manager 改寫的時間格式（`9600h` → `9600h0m0s`）<br>• K8s 1.26 自動補在 StatefulSet `volumeClaimTemplates` 的 `apiVersion/kind`<br>少了它，Argo CD 會一直顯示 OutOfSync。 |
-| **`install.sh`** | 一個指令部署：檢查叢集、模擬 NFS、套用 argocd-cm、建立 root Application，等待各層 Healthy，最後執行 `sim-seed.sh`。見第 7 節。 |
+| **`install.sh`** | 一個指令部署：檢查叢集、模擬 NFS、套用 argocd-cm、建立 LDAP 管理員密碼 Secret（`sim-ldap-secret.sh`）、建立 root Application，等待各層 Healthy，最後執行 `sim-seed.sh`。見第 7 節。 |
 | **`sim-seed.sh`** | 建立測試資料：LDAP 帳號 `user` 和 `ou=Groups`。密碼存在 `.sim-user-password`（第一次執行時產生，不進 git）；LDAP 管理員密碼從 pod 讀取。見第 9 節。 |
 | **`bootstrap/groupshare-ca/`** | `cgu-08` 的 PreSync hook Job，取代手動的 `bootstrap.sh secrets`，在叢集內產生 groupshare webhook 的 CA Secret。 |
+| **`sim-ldap-secret.sh`** | 建立 LDAP 管理員密碼的 Secret `ldap-admin`（`default`：`LDAP_ADMIN_PASSWORD`、`LDAP_CONFIG_ADMIN_PASSWORD`；`auth`：`LDAP_ADMIN_PASSWORD`），openldap、openldap-ltb-passwd 和 Dex 都讀它。密碼存在 `.sim-ldap-admin-password`（不進 git、mode 600）；檔案不存在時，第一次執行會從叢集現有的 Secret `ldap-admin` 或舊的 `openldap` 讀出來寫入，所以沿用原本的密碼，既有 LDAP 資料不受影響。檔案結尾的換行會被忽略；密碼和叢集上現有的 Secret 不同、或含 `"`、`\`、控制字元時會停止。`cgu-02-auth` 已同步到不含舊 Secret `openldap`、`openldap-ltb-passwd` 的版本時，才拿掉它們的 Argo CD 追蹤標籤（不刪除）。 |
 | **`sim-nfs.sh`** | 在 k8s-master 架 NFS server（`192.168.123.11:/srv/nfs/shared`，含 `_namespaces/`），代替正式的 QNAP。 |
 | **`host-egress-guard.sh`** | 用 root 在 VM 所在的主機執行。以 nftables 擋住 VM 連往正式網段 120.126.23.0/24 和 10.100.0.0/16，並安裝成開機自動啟用的 systemd 服務。這是最後一道防線：萬一 patch 漏了，或閉源映像內部寫死了正式位址，也連不出去。 |
-| **`.gitignore`** | 排除測試帳號密碼檔 `.sim-user-password` 和 Python 快取。 |
+| **`.gitignore`** | 排除測試帳號密碼檔 `.sim-user-password`、LDAP 管理員密碼檔 `.sim-ldap-admin-password` 和 Python 快取。 |
 
 ---
 
@@ -221,12 +223,24 @@ bash argocd/install.sh
 2. **確認主機防火牆**：沒啟用只會警告，這個腳本不用 sudo。
 3. **模擬 NFS**：執行 `sim-nfs.sh`。
 4. **Argo CD 設定**：套用 `argocd-cm-patch.yaml`，內容是忽略規則和 Application 健康檢查。
+   接著執行 `sim-ldap-secret.sh`，建立 LDAP 管理員密碼的 Secret `ldap-admin`（`cgu-02-auth` 需要它）。
 5. **root Application**：`kubectl apply -f root-app.yaml`，接下來都由 Argo CD 自動完成。
 6. **等待並回報**：每一層 Healthy 時印出經過的秒數；超過 60 分鐘還沒完成就列出狀態並失敗。
 7. **重新比對 root app**：對 `cgu-root` 做一次 hard refresh，消除剛裝完時短暫的 OutOfSync。
 8. **測試資料**：執行 `sim-seed.sh`，建好 LDAP 測試帳號 `user`。
 
 選項：`--no-wait` 只做 1–5 步；`--no-seed` 照常等待，但不建立測試帳號。
+
+**既有模擬環境換成 `ldap-admin` Secret 的順序**（Argo CD 從遠端分支同步，順序錯了 pod 會卡住）
+
+1. **推送前**先在主機執行 `bash argocd/sim-ldap-secret.sh`：從還在的 `default/openldap` 讀出密碼，建立 `ldap-admin`，
+   並存成 `argocd/.sim-ldap-admin-password`。這時舊 Secret 的追蹤標籤會保留（腳本會印出 "tracking label kept"）。
+   沒先做就推送，新的 openldap pod（先是 `openldap-2`）、Dex 和 ltb 會停在 CreateContainerConfigError，`cgu-02-auth` 一直 Progressing，
+   後面的層也會卡住；補執行腳本後就會恢復。
+2. 推送到 `argocd-10-layers`，等 `cgu-02-auth` 同步新版本（openldap 逐台重啟，資料保留）。
+3. **推送後再執行一次** `bash argocd/sim-ldap-secret.sh`（或 `bash argocd/install.sh`）：這時 Argo CD 已把舊 Secret
+   `openldap`、`openldap-ltb-passwd` 標成 requiresPruning，腳本才拿掉它們的追蹤標籤，`cgu-02-auth` 回到 Synced。
+   腳本只在這個時候拿標籤，所以在推送前執行不會讓 Argo CD 把它們當成 Missing。
 
 **root Application 怎麼一層一層部署**
 
@@ -327,6 +341,19 @@ bash argocd/install.sh
 | Argo CD 的忽略規則和 Application 健康檢查 | `install.sh` 會套用 `argocd-cm-patch.yaml` |
 | LDAP 測試帳號 `user` 和 `ou=Groups` | 自動：`install.sh` 最後執行 `sim-seed.sh`，也可以單獨執行 `bash argocd/sim-seed.sh` |
 | Argo CD admin 密碼 | 安裝 Argo CD 時產生，存在 Secret `argocd-initial-admin-secret` |
+| LDAP 管理員密碼 Secret `ldap-admin`（`default`、`auth`） | `install.sh` 執行 `sim-ldap-secret.sh`，密碼來自 `argocd/.sim-ldap-admin-password`（正式環境：`apply.sh` 從 env.ini 寫入）。重建叢集時要保留這個檔，或放入原本的密碼（見下方「重建叢集時找回 LDAP 管理員密碼」） |
+| 舊 Secret `openldap`、`openldap-ltb-passwd`（`default`） | 以前由 git 建立，現在沒有人使用；`cgu-02-auth` 同步到不含它們的版本後，`sim-ldap-secret.sh` 會拿掉 Argo CD 追蹤標籤，確認不需要後可手動刪除 |
+
+**重建叢集時找回 LDAP 管理員密碼**：沒有 `argocd/.sim-ldap-admin-password`、叢集上也沒有 `ldap-admin` / `openldap` 時，
+`install.sh` 會在步驟 4 停下。密碼必須是原本那組，因為 `ldap` namespace 的 `ldap_backend` 映像檔把它寫死在程式裡
+（[docs/README.md](../docs/README.md#待處理事項) 的步驟 5 完成前都不能換）。從 git 歷史取回，不會印到畫面上：
+
+```
+git show c83ae153:common/dex/overlays/ldap/params.env | sed -n 's/^ldap_bind_pw=//p' | tr -d '\r\n' \
+  > argocd/.sim-ldap-admin-password && chmod 600 argocd/.sim-ldap-admin-password
+```
+
+`c83ae153` 是密碼移出 git 前的最後一個 commit。檔案結尾的換行和 CR 會被 `sim-ldap-secret.sh` 忽略。
 
 ### 測試登入帳號（模擬環境）
 
@@ -455,6 +482,9 @@ Variables 寫成 `env.ini`，跑完就刪掉。
 | `cgu-6` | 同上 | 同上，另加 `APPLY_SKIP_NAMESPACES` | 無 | 無 |
 
 所以目前還不能執行：缺 self-hosted runner（步驟 3），而且 workflow 不在預設分支上（步驟 0）。
+三個 Environment 也都還要新增 Secret `LDAP_ADMIN_PASSWORD`（見下表），沒有它 `apply.sh` 會直接停止。
+在這之前，正式環境仍是在各台 master 上手動執行 `./apply.sh`：每台 master 的 `env.ini` 都要先加上
+`LDAP_ADMIN_PASSWORD='<正式 LDAP 目前的密碼>'`（單引號，見 `env.ini.example`），目前的 `env.ini`、`env.ini.25/.4/.6` 都還沒有這一行。
 
 **哪些放 Secret、哪些放 Variable**
 
@@ -464,6 +494,7 @@ Variables 寫成 `env.ini`，跑完就刪掉。
 | `QNAP_IP` | Secret | QNAP 的 IP | 同上 |
 | `QNAP_USERNAME` | Secret | QNAP 帳號 | 同上 |
 | `QNAP_PASSWORD` | Secret | QNAP 密碼 | 同上 |
+| `LDAP_ADMIN_PASSWORD` | Secret | LDAP 管理員密碼（`cn=admin,dc=example,dc=org` 和 `cn=config`），`apply.sh` 寫入 Secret `ldap-admin`。**必須是正式 LDAP 目前的密碼**：`apply.sh` 會和叢集上的 `ldap-admin`（或舊的 `openldap`）比對，不同就停止，除非設定 `LDAP_ADMIN_PASSWORD_ROTATE=1`（只在 LDAP 本身已換密碼後使用）。`cgu-deploy.yml` 會用 `%q` 加上 shell 跳脫，但**不能含 `"`、`\` 或控制字元**：Dex 把它不經跳脫地填進 JSON，`apply.sh` 會拒絕這種值 | 以前寫死在 `ldap-helm.yaml` |
 | `QNAP_MOUNT` | Variable | NFS 掛載路徑 | 同上 |
 | `QNAP_SHARED_NAMESPACE` | Variable | 共享區所在的 namespace | 同上 |
 | `QNAP_NFS_DEPLOYMENT` | Variable | NFS 部署方式 | 同上 |
@@ -513,6 +544,8 @@ import_env cgu-6  env.ini.6
 ```
 
 - 單獨改一個值：`gh secret set QNAP_PASSWORD -R "$R" --env cgu-25`（會提示輸入，不留在 shell 歷史）。
+- `LDAP_ADMIN_PASSWORD` 不在舊的 `env.ini.<叢集>` 裡，每個 Environment 用同樣方式單獨設定：
+  `gh secret set LDAP_ADMIN_PASSWORD -R "$R" --env cgu-25`（輸入正式 LDAP 目前的密碼）。
 - 確認（只列名稱）：`gh secret list -R "$R" --env cgu-25`、`gh variable list -R "$R" --env cgu-25`。
 - ⚠ 舊的 QNAP 密碼還在 git 歷史裡（見 [docs/README.md 的待處理事項](../docs/README.md#待處理事項)）。
   到 QNAP 換密碼後，用上面的指令更新 `QNAP_PASSWORD`，不要再改回 `env.ini` 進 git。

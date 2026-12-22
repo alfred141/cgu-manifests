@@ -6,6 +6,7 @@ QNAP_PASSWORD=
 QNAP_SHARED_NAMESPACE=
 QNAP_NFS_DEPLOYMENT=
 APPLY_SKIP_NAMESPACES=
+LDAP_ADMIN_PASSWORD=
 source env.ini
 # Optional: comma-separated namespaces this cluster does not run (see preserve_live_state.py).
 export APPLY_SKIP_NAMESPACES
@@ -48,6 +49,38 @@ if [ -z "$QNAP_NFS_DEPLOYMENT" ]; then
   echo "Please setup the environment variable QNAP_NFS_DEPLOYMENT in env.ini"
   exit;
 fi
+
+# LDAP admin password (GitHub Environments secret LDAP_ADMIN_PASSWORD); it is not in git.
+if [ -z "$LDAP_ADMIN_PASSWORD" ]; then
+  echo "Please setup the environment variable LDAP_ADMIN_PASSWORD in env.ini (the current production LDAP admin password)"
+  exit 1
+fi
+# Dex substitutes $LDAP_BIND_PW into its connector config as raw JSON (no escaping), so '"', '\' and
+# control characters would break Dex; refuse them here instead of crash-looping Dex later.
+if [[ "$LDAP_ADMIN_PASSWORD" == *[\"\\]* || "$LDAP_ADMIN_PASSWORD" =~ [[:cntrl:]] ]]; then
+  echo "LDAP_ADMIN_PASSWORD contains '\"', '\\' or a control character; Dex cannot use it. Choose another password."
+  exit 1
+fi
+# Guard against a mistyped env.ini / GitHub Environment secret: openldap would keep running on its old
+# data, but Dex logins and ltb would fail. Compare with the password the cluster already uses (Secret
+# ldap-admin, else the chart's old openldap) and stop on a mismatch unless LDAP_ADMIN_PASSWORD_ROTATE=1
+# (set it only after the password was changed in LDAP itself, docs/README.md LDAP steps 1-2).
+check_ldap_password_unchanged() {
+  local src b64 live
+  for src in ldap-admin openldap; do
+    b64="$(kubectl -n default get secret "$src" -o jsonpath='{.data.LDAP_ADMIN_PASSWORD}' 2>/dev/null || true)"
+    [ -n "$b64" ] || continue
+    live="$(printf '%s' "$b64" | base64 -d; printf x)"; live="${live%x}"
+    if [ "$live" != "$LDAP_ADMIN_PASSWORD" ] && [ "${LDAP_ADMIN_PASSWORD_ROTATE:-}" != 1 ]; then
+      echo "LDAP_ADMIN_PASSWORD in env.ini differs from Secret default/$src (the password LDAP is running with)."
+      echo "Fix env.ini, or set LDAP_ADMIN_PASSWORD_ROTATE=1 after changing the password in LDAP itself."
+      return 1
+    fi
+    return 0
+  done
+  return 0
+}
+check_ldap_password_unchanged || exit 1
 
 escape_sed_replacement() {
   # Escape replacement text for sed: & and backslash, plus | because the seds below use it as delimiter.
@@ -100,6 +133,29 @@ QNAP_IP="${QNAP_IP}" QNAP_MOUNT="${QNAP_MOUNT}" bash cgu/groupshare/scripts/boot
 bash cgu/groupshare/scripts/bootstrap.sh secrets || groupshare_prerequisite_failed secrets
 bash cgu/groupshare/scripts/bootstrap.sh vwc || groupshare_prerequisite_failed vwc
 GROUPSHARE_RC=0
+
+# Secret "ldap-admin" (namespaces default and auth) holds the LDAP admin password from env.ini;
+# openldap, openldap-ltb-passwd and Dex read it. It is not in git, so write it before the apply below
+# (pods would otherwise wait in CreateContainerConfigError). Values go through files, not the command line.
+write_ldap_secret() {
+  local d rc=0
+  d="$(umask 077; mktemp -d)"
+  ( umask 077
+    printf '%s' "$LDAP_ADMIN_PASSWORD" > "$d/LDAP_ADMIN_PASSWORD"
+    printf '%s' "$LDAP_ADMIN_PASSWORD" > "$d/LDAP_CONFIG_ADMIN_PASSWORD" ) || rc=1
+  if [ "$rc" -eq 0 ]; then
+    kubectl create ns auth --dry-run=client -o yaml | kubectl apply -f - >/dev/null || rc=1
+  fi
+  if [ "$rc" -eq 0 ]; then
+    kubectl -n default create secret generic ldap-admin --from-file="$d" --dry-run=client -o yaml | kubectl apply -f - || rc=1
+  fi
+  if [ "$rc" -eq 0 ]; then
+    kubectl -n auth create secret generic ldap-admin --from-file=LDAP_ADMIN_PASSWORD="$d/LDAP_ADMIN_PASSWORD" --dry-run=client -o yaml | kubectl apply -f - || rc=1
+  fi
+  rm -rf "$d"
+  return "$rc"
+}
+write_ldap_secret || { echo "Could not write Secret ldap-admin; stopped before deploying. Fix it and run apply.sh again."; exit 1; }
 
 # The manifest's ingress Service is ClusterIP (externalIPs are patched in below). Replace an existing
 # Service only when its type differs; deleting it on every run cut all users off for the whole apply.

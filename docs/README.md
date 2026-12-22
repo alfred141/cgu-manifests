@@ -77,7 +77,7 @@
 
 | 項目 | 說明 | 建議 |
 |---|---|---|
-| ⚠ LDAP 密碼以明文存在公開 repo | `common/dex/overlays/ldap-server/ldap-helm.yaml` 的 `LDAP_ADMIN_PASSWORD`、`LDAP_CONFIG_ADMIN_PASSWORD`，同一檔案裡複寫（olcSyncRepl）設定的 `credentials=`，以及 `common/dex/overlays/ldap/config-map.yaml` 的 `bindPW` | 見下方「LDAP 密碼的處理步驟」，需要在正式 LDAP 上操作，要由負責人執行 |
+| ⚠ LDAP 密碼仍在 git 歷史和 `ldap_backend` 映像檔中 | 已從目前的檔案移除（步驟 3、4 已完成，見下方）：`ldap-helm.yaml` 的 Secret 和複寫 `credentials=`、Dex 的 `bindPW` 都改從叢集上的 Secret `ldap-admin` 讀取。但舊的 commit 看得到原本的密碼，`ldap` namespace 的 backend 映像檔（`ldap_backend`）也把它寫死在程式裡 | 見下方「LDAP 密碼的處理步驟」的 1、2、5，需要在正式 LDAP 上操作，要由負責人執行；換密碼前 backend 要先改成從環境變數讀 |
 | ⚠ QNAP 密碼仍在 git 歷史中 | 已從目前的檔案移除，但舊的 commit 和上游 `wycc/cgu-manifests` 的分支看得到 | 到三台 QNAP 更換 `qnapuser` 密碼，再更新 GitHub Environments 的 `QNAP_PASSWORD`（[argocd/README.md 第 11.1 節](../argocd/README.md#111-github-environments正式叢集的-envinicgu-deployyml-用)） |
 
 **LDAP 密碼的處理步驟**（同一組密碼出現在 4 種地方，要一起改，否則複寫或登入會斷）
@@ -85,11 +85,39 @@
 1. 在正式 LDAP 上改密碼：`cn=admin,dc=example,dc=org`（資料）和 `cn=admin,cn=config`（設定）各用 `ldapmodify` 改一次。
    只改 Secret 沒有用：bitnami openldap 只在第一次初始化時讀 `LDAP_ADMIN_PASSWORD`。
 2. 三台 openldap 之間的複寫設定 `olcSyncRepl ... credentials=` 也要用 `ldapmodify` 改成新密碼。
-3. 新密碼放到叢集上的 Secret，由 `apply.sh` 從 env.ini（GitHub Environment 的 Secret）寫入，像 `qnap-config` 一樣；
-   git 裡的 `ldap-helm.yaml` Secret 和 `credentials=` 改成空值或佔位字串。
-4. Dex 的 `bindPW` 改成讀環境變數（Dex 設定檔支援 `$VAR` 展開），環境變數從同一個 Secret 來。
-5. 其他用到 LDAP 管理員密碼的地方（例如 `ldap` namespace 的 backend、`openldap-ltb-passwd`）一起換掉，最後在每台 openldap 上
-   確認可以登入、複寫正常。
+3. ✅（repo 端已完成）密碼放在叢集上的 Secret `ldap-admin`，git 裡沒有密碼：
+   - `default/ldap-admin`（`LDAP_ADMIN_PASSWORD`、`LDAP_CONFIG_ADMIN_PASSWORD`）給 openldap 和 `openldap-ltb-passwd`；
+     `auth/ldap-admin`（`LDAP_ADMIN_PASSWORD`）給 Dex。
+   - 正式環境由 `apply.sh` 在套用前從 env.ini 的 `LDAP_ADMIN_PASSWORD`（GitHub Environment 的 Secret）寫入，沒有設定就停止；
+     模擬環境由 `argocd/sim-ldap-secret.sh` 從 `argocd/.sim-ldap-admin-password`（不進 git）寫入。
+   - `ldap-helm.yaml` 刪掉了 Secret `openldap`、`openldap-ltb-passwd`；複寫設定的 `credentials=` 改成 `"${LDAP_ADMIN_PASSWORD}"` /
+     `"${LDAP_CONFIG_ADMIN_PASSWORD}"` 佔位字串，由 initContainer `render-replication-ldif` 在 pod 啟動時從 Secret 填入
+     （寫在記憶體 emptyDir，不放 ConfigMap）。bitnami 只在第一次初始化（空的 PVC）時套用這些 LDIF。
+4. ✅（repo 端已完成）Dex 的 `bindPW: $LDAP_BIND_PW`，環境變數 `LDAP_BIND_PW` 來自 `auth/ldap-admin`
+   （`common/dex/overlays/ldap/deployment-bind-pw.yaml`）。Dex 的 `$VAR` 展開要先在模擬環境確認登入正常。
+   Dex 是把值不經跳脫地填進 connector 的 JSON，所以密碼**不能含 `"`、`\` 或控制字元**（步驟 1 選新密碼時也一樣）；
+   `apply.sh` 和 `sim-ldap-secret.sh` 會拒絕這種值。
+5. 其他用到 LDAP 管理員密碼的地方一起換掉，最後在每台 openldap 上確認可以登入、複寫正常。
+   `openldap-ltb-passwd` 已改讀 `ldap-admin`；`ldap` namespace 的 backend（`ldap_backend` 映像檔）把密碼寫死在程式裡，
+   **要先改程式（從環境變數讀，搭配 `secretKeyRef`）並重建映像檔**，才能執行步驟 1、2。
+
+**切換順序（正式環境）**
+
+0. 目前正式環境是在各台 master 上手動執行 `./apply.sh`（`cgu-deploy` 還不能跑，見
+   [argocd/README.md 第 11.1 節](../argocd/README.md#111-github-environments正式叢集的-envinicgu-deployyml-用)）。
+   每台 master 的 `env.ini` 先加上 `LDAP_ADMIN_PASSWORD='<正式 LDAP 目前的密碼>'`（單引號），目前的 `env.ini`、
+   `env.ini.25/.4/.6` 都沒有這一行，沒加的話 `apply.sh` 會直接停止（不會改到任何東西）。
+1. 在每個 GitHub Environment 新增 Secret `LDAP_ADMIN_PASSWORD`，值是**正式 LDAP 目前的密碼**。填錯不會改到 LDAP 本身，
+   但 Dex 登入、ltb 會失敗，新的 PVC 初始化出來的 replica 也無法和其他台複寫。所以 `apply.sh` 會先和叢集上的
+   `ldap-admin`（或舊的 `openldap`）比對，不同就停止；只有在 LDAP 本身已改密碼（處理步驟 1、2）後才設定
+   `LDAP_ADMIN_PASSWORD_ROTATE=1` 執行。
+2. 合併後執行 `apply.sh`（手動，或 11.1 的步驟 0、3 完成後用 `cgu-deploy` 的 `apply` 模式）：`apply.sh` 先寫 Secret 再套用，openldap 會逐台重啟（資料保留），
+   ltb 和 Dex 也會重啟。舊的 Secret `openldap`、`openldap-ltb-passwd` 不會被刪除（沒有 prune），確認沒人使用後再手動刪。
+3. Secret 不存在時，pod 會停在 CreateContainerConfigError，不會用錯的密碼初始化。
+
+**切換順序（模擬環境）**：Argo CD 從遠端分支同步，所以**推送前**先在主機執行 `bash argocd/sim-ldap-secret.sh`
+（從現有的 `default/openldap` 建立 `ldap-admin`，並存成 `argocd/.sim-ldap-admin-password`），推送並等 `cgu-02-auth`
+同步後再執行一次，拿掉舊 Secret 的追蹤標籤。詳見 [argocd/README.md 第 7 節](../argocd/README.md#7-部署一個指令)。
 
 ### 已處理（2026-12-22）
 

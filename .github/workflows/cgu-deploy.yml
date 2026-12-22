@@ -30,6 +30,7 @@ jobs:
           QNAP_IP: ${{ secrets.QNAP_IP }}
           QNAP_USERNAME: ${{ secrets.QNAP_USERNAME }}
           QNAP_PASSWORD: ${{ secrets.QNAP_PASSWORD }}
+          LDAP_ADMIN_PASSWORD: ${{ secrets.LDAP_ADMIN_PASSWORD }}
           QNAP_MOUNT: ${{ vars.QNAP_MOUNT }}
           QNAP_SHARED_NAMESPACE: ${{ vars.QNAP_SHARED_NAMESPACE }}
           QNAP_NFS_DEPLOYMENT: ${{ vars.QNAP_NFS_DEPLOYMENT }}
@@ -41,6 +42,11 @@ jobs:
                      QNAP_SHARED_NAMESPACE QNAP_NFS_DEPLOYMENT APPLY_SKIP_NAMESPACES; do
               [ -n "${!k}" ] && printf '%s=%s\n' "$k" "${!k}"
             done
+            # apply.sh / check.sh `source env.ini`: shell-quote the LDAP password (%q) so any character
+            # survives. The other keys stay unquoted because addqnap.py reads env.ini as plain text.
+            if [ -n "$LDAP_ADMIN_PASSWORD" ]; then
+              printf 'LDAP_ADMIN_PASSWORD=%q\n' "$LDAP_ADMIN_PASSWORD"
+            fi
           } > env.ini
           echo "env.ini 已產生（$(wc -l < env.ini) 個設定）"
 
