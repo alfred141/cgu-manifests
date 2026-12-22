@@ -1,0 +1,50 @@
+# CI：每次 push / PR 都在 GitHub 上檢查 manifests，不連任何叢集。
+#   1. kustomize build example：apply.sh 用的部署入口能正常產生
+#   2. argocd/out 與 root-app.yaml 和 gen.py 產生的結果一致（改了 gen.py、sim-*.yaml 卻忘了重新產生就會失敗）
+#   3. argocd/verify.py：10 層 Application 合起來等於 example/，且模擬環境沒有殘留正式環境的位址
+# 通過之後，模擬環境的 Argo CD 會自動同步 argocd-10-layers 分支（CD），不需要這裡做任何事。
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  KUSTOMIZE_VERSION: v5.4.2
+
+jobs:
+  manifests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 安裝 kustomize ${{ env.KUSTOMIZE_VERSION }} 與 PyYAML
+        run: |
+          curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz" \
+            | sudo tar xz -C /usr/local/bin kustomize
+          kustomize version
+          python -m pip install --quiet pyyaml
+
+      - name: kustomize build example
+        run: kustomize build example > /dev/null
+
+      - name: argocd/out 是否為最新
+        run: |
+          python3 argocd/gen.py
+          if [ -n "$(git status --porcelain -- argocd/)" ]; then
+            git status --short -- argocd/
+            git diff -- argocd/ | head -100
+            echo "::error::argocd/out 或 root-app.yaml 不是最新的：請執行 python3 argocd/gen.py 後一起 commit"
+            exit 1
+          fi
+
+      - name: verify.py（10 層 = example/，模擬環境沒有正式位址）
+        run: python3 argocd/verify.py .

@@ -13,11 +13,11 @@ spec:
     server: https://kubernetes.default.svc
     namespace: cgu
   sources:
-  - repoURL: https://github.com/wycc/cgu-manifests.git
-    targetRevision: cgu-2.0-2026H3-Lance
+  - repoURL: https://github.com/alfred141/cgu-manifests.git
+    targetRevision: argocd-10-layers
     path: cgu/monitor
     kustomize:
-      images: &id001
+      images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
       - docker.io/cguaicadmin/ldap_backend:v2610121415
       patches:
@@ -33,11 +33,13 @@ spec:
           kind: ServiceMonitor
 
           metadata: {name: node-resource-monitor, namespace: cgu}'
-  - repoURL: https://github.com/wycc/cgu-manifests.git
-    targetRevision: cgu-2.0-2026H3-Lance
+  - repoURL: https://github.com/alfred141/cgu-manifests.git
+    targetRevision: argocd-10-layers
     path: cgu/qnap-controller
     kustomize:
-      images: *id001
+      images:
+      - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
+      - docker.io/cguaicadmin/ldap_backend:v2610121415
       patches:
       - target:
           version: v1
@@ -45,11 +47,13 @@ spec:
           name: qnap-config
           namespace: kubeflow
         patch: "- op: replace\n  path: /data/ip\n  value: MTkyLjE2OC4xMjMuMTE=          # 192.168.123.11 (no QNAP API there)\n- op: replace\n  path: /data/username\n  value: c2ltLXFuYXAtdXNlcg==          # sim-qnap-user\n- op: replace\n  path: /data/password\n  value: c2ltLXFuYXAtcGFzc3dvcmQ=      # sim-qnap-password"
-  - repoURL: https://github.com/wycc/cgu-manifests.git
-    targetRevision: cgu-2.0-2026H3-Lance
+  - repoURL: https://github.com/alfred141/cgu-manifests.git
+    targetRevision: argocd-10-layers
     path: cgu/daemonset_watcher
     kustomize:
-      images: *id001
+      images:
+      - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
+      - docker.io/cguaicadmin/ldap_backend:v2610121415
       patches:
       - target:
           group: apps
@@ -57,12 +61,17 @@ spec:
           name: pullimage
           namespace: pullimage
         patch: "- op: replace\n  path: /spec/replicas\n  value: 0"
-  - repoURL: https://github.com/wycc/cgu-manifests.git
-    targetRevision: cgu-2.0-2026H3-Lance
+  - repoURL: https://github.com/alfred141/cgu-manifests.git
+    targetRevision: argocd-10-layers
     path: cgu/notebook-external-access-controller
     kustomize:
-      images: *id001
+      images:
+      - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
+      - docker.io/cguaicadmin/ldap_backend:v2610121415
   syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
     syncOptions:
     - ServerSideApply=true
     - SkipDryRunOnMissingResource=true

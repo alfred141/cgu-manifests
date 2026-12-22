@@ -13,6 +13,9 @@ spec:
     server: https://kubernetes.default.svc
     namespace: nvidia-device-plugin
   syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
     syncOptions:
     - ServerSideApply=true
     - SkipDryRunOnMissingResource=true

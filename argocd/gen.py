@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
-"""Generate the Argo CD objects that deploy wycc/cgu-manifests into the simulation cluster.
+"""Generate the Argo CD objects that deploy alfred141/cgu-manifests into the simulation cluster.
 
 Argo CD reads the GitHub repo directly and read-only; nothing here is pushed anywhere.
-Everything the simulation needs on top of the repo (NFS target, storage, PVC protection) is a
-kustomize patch carried by the Application itself (spec.sources[].kustomize.patches).
+Everything the simulation needs on top of the repo (NFS target, storage, PVC protection, images
+built by CI) is carried by the Application itself (spec.sources[].kustomize.patches / .images).
 
-  python3 gen.py            -> writes out/*.yaml
-  kubectl apply -f out/     -> creates the AppProject and the Applications (manual sync only)
+  python3 gen.py                   -> writes out/*.yaml and root-app.yaml
+  kubectl apply -f root-app.yaml   -> once: the root Application then syncs out/ from git
+                                      (AppProject + the layer Applications, all auto-synced)
+
+CI (.github/workflows/ci.yml) fails when out/ or root-app.yaml differ from what gen.py writes.
 
 The layers mirror example/kustomization.yaml one-to-one (verify.py checks that the union of all
 sources renders the same objects as `kustomize build example`, apart from the simulation patches).
 """
 import os, yaml
 
-REPO = "https://github.com/wycc/cgu-manifests.git"
-REVISION = "cgu-2.0-2026H3-Lance"           # observe the branch; pin a commit SHA to freeze it
+REPO = "https://github.com/alfred141/cgu-manifests.git"
+REVISION = "argocd-10-layers"               # every push to this branch is deployed (CD)
 PROJECT = "cgu-sim"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "out")
@@ -57,9 +60,13 @@ AUTHSERVICE_PVC = json6902("PersistentVolumeClaim", "authservice-pvc", [
 # instead of the production QNAP. Filled in from the audit (see README.md, section "Production references").
 SIM_PATCHES = {}   # source path -> [patch, ...]; set below
 
+# Simulation-only image overrides written by .github/workflows/images.yml (CI-built images on GHCR).
+# Kept apart from IMAGES so verify.py can still compare the layers with `kustomize build example`.
+SIM_IMAGES = []    # set in main() from sim-images.yaml
+
 def src(path, patches=()):
     s = {"repoURL": REPO, "targetRevision": REVISION, "path": path,
-         "kustomize": {"images": IMAGES}}
+         "kustomize": {"images": IMAGES + SIM_IMAGES}}
     p = list(patches) + SIM_PATCHES.get(path, [])
     if p:
         s["kustomize"]["patches"] = p
@@ -157,9 +164,11 @@ def application(wave, name, sources, extra, dest_ns=None):
             "project": PROJECT,
             "destination": {"server": "https://kubernetes.default.svc", "namespace": dest_ns},
             "sources": sources,
-            # Manual sync only (observation phase): no `automated`, so Argo CD never changes the
-            # cluster by itself. No resources-finalizer: deleting an Application leaves its resources.
+            # Auto-sync (CD): every commit on REVISION is applied. prune/selfHeal stay off: objects
+            # removed from git and hand edits on the cluster are only reported as OutOfSync, never
+            # deleted or reverted. No resources-finalizer: deleting an Application leaves its resources.
             "syncPolicy": {
+                "automated": {"prune": False, "selfHeal": False},
                 "syncOptions": ["ServerSideApply=true", "SkipDryRunOnMissingResource=true",
                                 "RespectIgnoreDifferences=true", "CreateNamespace=true"],
                 "retry": {"limit": 10, "backoff": {"duration": "10s", "factor": 2, "maxDuration": "3m"}},
@@ -169,9 +178,26 @@ def application(wave, name, sources, extra, dest_ns=None):
     app["spec"].update(extra)
     return app
 
+def root_app():
+    """App of apps: keeps out/ (AppProject + Applications) in sync with git."""
+    return {
+        "apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
+        "metadata": {"name": "cgu-root", "namespace": "argocd",
+                     "labels": {"app.kubernetes.io/part-of": "cgu-kubeflow"}},
+        "spec": {
+            "project": "default",
+            "source": {"repoURL": REPO, "targetRevision": REVISION, "path": "argocd/out",
+                       "directory": {"include": "*.yaml"}},
+            "destination": {"server": "https://kubernetes.default.svc", "namespace": "argocd"},
+            # prune off: removing a file from out/ does not delete that Application.
+            "syncPolicy": {"automated": {"prune": False, "selfHeal": True}},
+        },
+    }
+
 def main():
-    global SIM_PATCHES
+    global SIM_PATCHES, SIM_IMAGES
     SIM_PATCHES = yaml.safe_load(read("sim-patches.yaml")) or {}
+    SIM_IMAGES = yaml.safe_load(read("sim-images.yaml")) or []
     os.makedirs(OUT, exist_ok=True)
     for f in os.listdir(OUT):
         os.remove(os.path.join(OUT, f))
@@ -180,7 +206,7 @@ def main():
         "apiVersion": "argoproj.io/v1alpha1", "kind": "AppProject",
         "metadata": {"name": PROJECT, "namespace": "argocd"},
         "spec": {
-            "description": "CGU Kubeflow (wycc/cgu-manifests) on the simulation cluster",
+            "description": "CGU Kubeflow (alfred141/cgu-manifests) on the simulation cluster",
             "sourceRepos": [REPO, "https://nvidia.github.io/k8s-device-plugin",
                             "https://kubernetes-sigs.github.io/nfs-subdir-external-provisioner/"],
             "destinations": [{"server": "https://kubernetes.default.svc", "namespace": "*"}],
@@ -221,7 +247,9 @@ def main():
     for fname, d in docs:
         with open(os.path.join(OUT, fname), "w") as f:
             yaml.safe_dump(d, f, sort_keys=False, width=1000)
-    print(f"wrote {len(docs)} files to {OUT}")
+    with open(os.path.join(HERE, "root-app.yaml"), "w") as f:
+        yaml.safe_dump(root_app(), f, sort_keys=False, width=1000)
+    print(f"wrote {len(docs)} files to {OUT} and root-app.yaml")
 
 if __name__ == "__main__":
     main()

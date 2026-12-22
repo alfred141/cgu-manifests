@@ -6,8 +6,9 @@
 
 - Argo CD 版本：v2.12.13，是官方支援 K8s 1.26 的最後一版
 - 測試叢集：K8s 1.26.15，3 台 VM，詳見「測試環境」
-- Application 讀取的部署來源：`https://github.com/wycc/cgu-manifests.git`，分支 `cgu-2.0-2026H3-Lance`，
+- Application 讀取的部署來源：`https://github.com/alfred141/cgu-manifests.git`，分支 `argocd-10-layers`，
   設定在 `gen.py` 的 `REPO` / `REVISION`
+- **CI/CD**：push 到 `argocd-10-layers` 後由 GitHub Actions 檢查、建置映像檔，Argo CD 自動部署，見第 11 節
 
 ---
 
@@ -130,8 +131,11 @@ cgu-manifests/
 
 | 檔案 | 說明 |
 |---|---|
-| **`gen.py`** | 產生器。把 10 層寫成 Python 清單，每層產生一個 Application YAML。每個 Application 的設定：<br>• 讀 `REPO` / `REVISION`<br>• 手動同步<br>• `ServerSideApply`：kserve 的 CRD 超過 262 KB，client-side apply 放不下<br>• `SkipDryRunOnMissingResource`、`CreateNamespace`、重試 10 次<br>• 帶上 `example/` 原本的 image 改名，以及 `sim-patches.yaml` 的模擬值<br>NVIDIA plugin 的 MPS 設定直接讀 repo 根目錄的 `mps.config` / `nomps.config`。 |
-| **`out/`** | `gen.py` 的輸出：1 個 AppProject `cgu-sim` 和 11 個 Application，實際套用到叢集的就是這些。**不要直接改**，要改 `gen.py` 或 `sim-patches.yaml`。 |
+| **`gen.py`** | 產生器。把 10 層寫成 Python 清單，每層產生一個 Application YAML。每個 Application 的設定：<br>• 讀 `REPO` / `REVISION`<br>• 自動同步（不 prune、不 selfHeal，見第 5 節）<br>• `ServerSideApply`：kserve 的 CRD 超過 262 KB，client-side apply 放不下<br>• `SkipDryRunOnMissingResource`、`CreateNamespace`、重試 10 次<br>• 帶上 `example/` 原本的 image 改名、`sim-images.yaml` 的 CI 映像檔，以及 `sim-patches.yaml` 的模擬值<br>NVIDIA plugin 的 MPS 設定直接讀 repo 根目錄的 `mps.config` / `nomps.config`。 |
+| **`out/`** | `gen.py` 的輸出：1 個 AppProject `cgu-sim` 和 11 個 Application，由 `cgu-root` 從 git 同步到叢集。**不要直接改**，要改 `gen.py`、`sim-patches.yaml` 或 `sim-images.yaml`。 |
+| **`root-app.yaml`** | `gen.py` 的輸出：App of apps `cgu-root`，把 `out/` 同步到叢集。只需要 `kubectl apply` 一次。 |
+| **`sim-images.yaml`** | 模擬環境專用的映像檔覆寫，由 `images.yml` workflow 自動維護（格式：`原本的名稱=ghcr.io/...:tag`）。正式環境的 YAML 不受影響；`verify.py` 比對 `example/` 時會排除這些。 |
+| **`set-sim-image.py`** | 更新 `sim-images.yaml` 的小工具，workflow 用它寫入新 tag，也可以手動用來回滾。 |
 | **`sim-patches.yaml`** | **取代 env.ini**。以元件目錄分組，把指向正式環境的值換成模擬值，見第 6 節；另外做幾個模擬環境才需要的調整。 |
 | **`verify.py`** | 離線驗證，不需要連叢集。它照 Argo CD 的方式，把 image 和 patch 寫進每個來源的 kustomization 後 build，然後檢查三件事：<br>① 不含模擬 patch 時，10 層合起來和 `kustomize build example` 完全相同（585 個物件）<br>② 每個模擬 patch 都真的改到物件；kustomize 遇到對不上的 patch 不會報錯<br>③ 最終輸出沒有任何正式環境位址<br>需要 kustomize v5.4.2，和 Argo CD 2.12 內建的版本相同。 |
 | **`argocd-cm-patch.yaml`** | **取代 `preserve_live_state.py`**。Argo CD 的全域忽略規則，列出由叢集自己管理、不算差異的欄位：<br>• webhook 和 CRD 的 caBundle（cert-manager 注入）<br>• aggregated ClusterRole 的 rules<br>• cert-manager 改寫的時間格式（`9600h` → `9600h0m0s`）<br>• K8s 1.26 自動補在 StatefulSet `volumeClaimTemplates` 的 `apiVersion/kind`<br>少了它，Argo CD 會一直顯示 OutOfSync。 |
@@ -149,22 +153,24 @@ cgu-manifests/
 | `example/kustomization.yaml` 本身（新增或移除元件、改 patch、改 image tag）、Kubeflow 升級改目錄名稱 | 原本的檔案，**`gen.py` 也要跟著改** | ❌ 不會，Application 沒有讀這個檔 |
 | 模擬環境的值 | `sim-patches.yaml` | 重新產生後才會生效 |
 
-改完 `gen.py` 或 `sim-patches.yaml` 後執行：
+改完 `gen.py`、`sim-patches.yaml` 或 `sim-images.yaml` 後執行，再把 `argocd/` 一起 commit、push：
 
 ```
 cd argocd
 python3 gen.py && python3 verify.py      # verify.py 要顯示 RESULT: OK
-kubectl apply -f out/
 ```
 
-然後到 Argo CD UI 按 SYNC。
+push 之後 `cgu-root` 會自動套用新的 `out/`，各層 Application 再自動同步。忘了執行 `gen.py` 的話 CI 會失敗。
 
 ---
 
 ## 5. 同步政策
 
-- **所有 Application 都是手動同步**，沒有設定 `automated`。repo 有新的 commit 時只會顯示 OutOfSync，
-  要有人按 SYNC 才會套用。
+- **所有 Application 都是自動同步**（`automated`），Argo CD 約每 3 分鐘檢查一次 `argocd-10-layers`，
+  有新的 commit 就套用。
+- **`prune: false`**：從 git 移除的物件不會被刪除，只會顯示 OutOfSync，要在 UI 手動 prune。
+- **`selfHeal: false`**：在叢集上手動改的東西不會被蓋回去（下一個 commit 同步時才會）。
+  `cgu-root` 例外，設為 `selfHeal: true`，Application 本身的設定一律以 git 為準。
 - **沒有 resources-finalizer**：刪除 Application 不會刪除它部署的東西。
 - **PVC 有 `Prune=false,Delete=false`**：Argo CD 永遠不會刪除 PVC。
 
@@ -203,8 +209,10 @@ repo 有用到但沒有定義的 namespace `cgu` 和 `kf-storage`，由 Applicat
 3. **套用 Argo CD 設定**：
    ```
    kubectl -n argocd patch cm argocd-cm --type merge --patch-file argocd/argocd-cm-patch.yaml
-   kubectl apply -f argocd/out/
+   kubectl apply -f argocd/root-app.yaml
    ```
+   > 現在 Application 都是自動同步，`cgu-root` 建立後各層會同時開始同步，不會等上一層 Healthy；
+   > 第 4～7 步描述的是依賴順序，靠 Argo CD 的重試（最多 10 次）收斂。新叢集若一直卡住，可暫時照下面的順序在 UI 手動 SYNC。
 4. **SYNC `cgu-sim-storage`**：建立預設 StorageClass `nfs-client`。
 5. **依序 SYNC `cgu-00` 到 `cgu-07`**：每層 Healthy 之後才同步下一層。istio、knative 剛開始出現 webhook 錯誤時，
    Argo CD 會自動重試。
@@ -282,3 +290,33 @@ repo 有用到但沒有定義的 namespace `cgu` 和 `kf-storage`，由 Applicat
 
 驗證結果：11 個 Application 全部 Synced / Healthy，可以登入 Kubeflow，可以建立 Notebook。Notebook 的家目錄和
 namespace 共享區都掛在模擬 NFS 上。整個叢集裡找不到任何正式環境位址。
+
+---
+
+## 11. CI/CD（GitHub Actions + Argo CD）
+
+```
+push 到 argocd-10-layers
+   │
+   ├─ ci.yml（GitHub）      kustomize build example → out/ 是否最新 → verify.py
+   │
+   ├─ images.yml（GitHub）  只在 cgu/monitor、cgu/groupshare/webhook 有變動時：
+   │                        建置 → 推到 ghcr.io/alfred141/<名稱>:<commit 前 7 碼>
+   │                        → 寫進 sim-images.yaml → gen.py + verify.py → bot commit 回分支
+   │
+   └─ Argo CD（模擬叢集）    約 3 分鐘內偵測到新 commit → cgu-root 更新 Application → 各層自動同步
+```
+
+| Workflow | 觸發 | 做什麼 |
+|---|---|---|
+| `ci.yml` | 每次 push、PR | 只檢查，不連叢集 |
+| `images.yml` | `argocd-10-layers` 上相關檔案變動，或手動執行（可選 `all` / 單一映像檔） | 建置映像檔並更新模擬環境的 tag |
+| `cgu-deploy.yml` | 只能手動執行 | 正式叢集（`cgu-25` / `cgu-4` / `cgu-6`），在該叢集的 self-hosted runner 上從 Environment Secrets 產生 `env.ini`，預設只做唯讀檢查 |
+
+- **需要建置映像檔的只有程式碼包在映像檔裡的元件**：`cgu-monitor`、`groupshare-webhook`。
+  groupshare / namespace-share controller 和 webhook 的程式碼由 kustomize 產生的 ConfigMap 掛載，
+  改 code 直接 push，Argo CD 同步後 Pod 就會換成新版本。
+- **回滾映像檔**：`python3 argocd/set-sim-image.py <原本的名稱>=<舊的映像檔>`，或把該行從 `sim-images.yaml`
+  刪掉，改回原本的 Docker Hub 映像檔，然後 `python3 argocd/gen.py` 並 commit。
+- **第一次接上叢集**：`kubectl apply -f argocd/root-app.yaml`。之後 Argo CD 的設定都由 git 管理。
+- 模擬叢集在 NAT 後面，GitHub 的 webhook 打不進來，所以靠 Argo CD 輪詢，最多約 3 分鐘才會開始同步。

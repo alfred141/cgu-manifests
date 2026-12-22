@@ -3,7 +3,7 @@
 
 For every kustomize source in out/*.yaml: copy the repo, write the Application's images/patches into
 that source's kustomization (what Argo CD does), run `kustomize build`, then
-  1. without the simulation patches, the union of all sources must equal `kustomize build example`
+  1. without the simulation patches and sim-images.yaml, the union of all sources must equal `kustomize build example`
      (same objects, same content) -- the split into layers changes nothing;
   2. with them, no production address may be left, and every simulation patch must have changed
      something (a patch whose target does not match fails silently in kustomize).
@@ -56,6 +56,7 @@ def key(d):
 def main():
     repo = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
     sim = yaml.safe_load(open(os.path.join(HERE, "sim-patches.yaml"))) or {}
+    sim_images = yaml.safe_load(open(os.path.join(HERE, "sim-images.yaml"))) or []
     apps = [yaml.safe_load(open(f)) for f in sorted(glob.glob(os.path.join(HERE, "out", "*.yaml")))]
     apps = [a for a in apps if a["kind"] == "Application" and "sources" in a["spec"]]
 
@@ -64,17 +65,19 @@ def main():
     for app in apps:
         for s in app["spec"]["sources"]:
             kz = s.get("kustomize", {})
+            all_i = kz.get("images")
+            base_i = [i for i in (all_i or []) if i not in sim_images]
             sim_p = sim.get(s["path"], [])
             all_p = kz.get("patches", [])
             base_p = [p for p in all_p if p not in sim_p]
-            for d in build(repo, s["path"], kz.get("images"), base_p):
+            for d in build(repo, s["path"], base_i, base_p):
                 k = key(d)
                 if k in plain:
                     print(f"DUPLICATE {k} in {owner[k]} and {app['metadata']['name']}"); ok = False
                 plain[k] = d; owner[k] = app["metadata"]["name"]
             if sim_p:
-                after = {key(d): d for d in build(repo, s["path"], kz.get("images"), all_p)}
-                before = {key(d): d for d in build(repo, s["path"], kz.get("images"), base_p)}
+                after = {key(d): d for d in build(repo, s["path"], all_i, all_p)}
+                before = {key(d): d for d in build(repo, s["path"], all_i, base_p)}
                 changed = [k for k in after if after[k] != before.get(k)] + [k for k in before if k not in after]
                 print(f"sim patches on {s['path']}: {len(sim_p)} patch(es), {len(changed)} object(s) changed: "
                       + ", ".join(f"{k[1]}/{k[3]}" for k in changed))
@@ -82,7 +85,7 @@ def main():
                     print("  ERROR: simulation patches changed nothing"); ok = False
                 patched.update(after)
             else:
-                patched.update({key(d): d for d in build(repo, s["path"], kz.get("images"), base_p)})
+                patched.update({key(d): d for d in build(repo, s["path"], all_i, base_p)})
 
     ex = subprocess.run(["kustomize", "build", os.path.join(repo, "example")], capture_output=True, text=True)
     example = {key(d): d for d in yaml.safe_load_all(ex.stdout) if d}
