@@ -1,0 +1,26 @@
+# Global Argo CD settings for Kubeflow: fields the cluster owns, so they never show as drift.
+# Apply: kubectl -n argocd patch cm argocd-cm --type merge --patch-file argocd-cm-patch.yaml
+data:
+  # aggregated ClusterRoles (kubeflow-edit/view/admin...) get their rules filled in by the controller
+  resource.compareoptions: |
+    ignoreAggregatedRoles: true
+  # caBundle is injected by cert-manager / the webhooks themselves
+  resource.customizations.ignoreDifferences.admissionregistration.k8s.io_MutatingWebhookConfiguration: |
+    jqPathExpressions:
+    - '.webhooks[]?.clientConfig.caBundle'
+  resource.customizations.ignoreDifferences.admissionregistration.k8s.io_ValidatingWebhookConfiguration: |
+    jqPathExpressions:
+    - '.webhooks[]?.clientConfig.caBundle'
+  resource.customizations.ignoreDifferences.apiextensions.k8s.io_CustomResourceDefinition: |
+    jqPathExpressions:
+    - '.spec.conversion.webhook.clientConfig.caBundle'
+  # K8s 1.26 adds apiVersion/kind to each volumeClaimTemplate; the manifests omit them
+  resource.customizations.ignoreDifferences.apps_StatefulSet: |
+    jqPathExpressions:
+    - '.spec.volumeClaimTemplates[]?.apiVersion'
+    - '.spec.volumeClaimTemplates[]?.kind'
+  # cert-manager rewrites durations into canonical form (9600h -> 9600h0m0s); same value
+  resource.customizations.ignoreDifferences.cert-manager.io_Certificate: |
+    jqPathExpressions:
+    - '.spec.duration'
+    - '.spec.renewBefore'

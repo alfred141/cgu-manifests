@@ -1,0 +1,54 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cgu-01-istio
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: cgu-kubeflow
+  annotations:
+    argocd.argoproj.io/sync-wave: '1'
+spec:
+  project: cgu-sim
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kubeflow
+  sources:
+  - repoURL: https://github.com/wycc/cgu-manifests.git
+    targetRevision: cgu-2.0-2026H3-Lance
+    path: common/istio-1-17/istio-crds/base
+    kustomize:
+      images: &id001
+      - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
+      - docker.io/cguaicadmin/ldap_backend:v2610121415
+  - repoURL: https://github.com/wycc/cgu-manifests.git
+    targetRevision: cgu-2.0-2026H3-Lance
+    path: common/istio-1-17/istio-namespace/base
+    kustomize:
+      images: *id001
+  - repoURL: https://github.com/wycc/cgu-manifests.git
+    targetRevision: cgu-2.0-2026H3-Lance
+    path: common/istio-1-17/istio-install/base
+    kustomize:
+      images: *id001
+  - repoURL: https://github.com/wycc/cgu-manifests.git
+    targetRevision: cgu-2.0-2026H3-Lance
+    path: common/istio-1-17/cluster-local-gateway/base
+    kustomize:
+      images: *id001
+  syncPolicy:
+    syncOptions:
+    - ServerSideApply=true
+    - SkipDryRunOnMissingResource=true
+    - RespectIgnoreDifferences=true
+    - CreateNamespace=true
+    retry:
+      limit: 10
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m
+  ignoreDifferences:
+  - group: admissionregistration.k8s.io
+    kind: ValidatingWebhookConfiguration
+    jqPathExpressions:
+    - .webhooks[]?.failurePolicy
