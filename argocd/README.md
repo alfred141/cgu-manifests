@@ -63,8 +63,6 @@ cgu-manifests/
 ├── env.ini、env.ini.4 / .6 / .25 ← 各正式叢集的設定，不進 git（.gitignore）；值放在 GitHub Environments cgu-25 / cgu-4 / cgu-6
 ├── env.ini.example              ← 設定範本
 ├── mps.config、nomps.config     ← NVIDIA device plugin 的 MPS 設定（apply.sh 與 cgu-09 共用）
-├── prom.yaml                    ← node-resource-monitor 的 ServiceMonitor（與 cgu/monitor/prom.yaml 版本不同）
-├── remove.yal                   ← 一份完整 render 出來的 manifests（約 13 萬行），推測是移除用
 │
 ├── docs/README.md               ← 文件索引：CGU 文件與 Kubeflow 上游文件
 ├── docs/、proposals/            ← Kubeflow 官方文件與提案

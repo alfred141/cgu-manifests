@@ -45,14 +45,12 @@
 
 ### 其他 CGU 元件
 
-這些元件目前沒有獨立文件，用途說明在 [argocd/README.md 的目錄總覽](../argocd/README.md#專案目錄總覽)：
-
-| 目錄 | 用途 |
+| 文件 | 內容 |
 |---|---|
-| `cgu/monitor/` | 節點資源監控（prom-app），映像檔由 CI 建置 |
-| `cgu/qnap-controller/` | 把 `qnap-config` 複製成各使用者 namespace 的 Secret |
-| `cgu/daemonset_watcher/` | pullimage：預先在各節點拉映像檔 |
-| `cgu/notebook-external-access-controller/` | Notebook 對外存取（含 webhook） |
+| [cgu/monitor](../cgu/monitor/README.md) | 節點與 Notebook 資源監控（prom-app）：指標清單、部署、已知問題 |
+| [cgu/qnap-controller](../cgu/qnap-controller/README.md) | 把 `qnap-config` 複製成各使用者 namespace 的 Secret `qnap`（閉源映像） |
+| [cgu/daemonset_watcher](../cgu/daemonset_watcher/README.md) | pullimage：預先在各節點拉 Notebook 映像檔（閉源映像） |
+| [cgu/notebook-external-access-controller](../cgu/notebook-external-access-controller/README.md) | Notebook 對外存取的 controller 與 webhook（閉源映像），含 `check-runtime.sh` / `cleanup-runtime.sh` 說明 |
 
 ---
 
@@ -79,9 +77,25 @@
 
 | 項目 | 說明 | 建議 |
 |---|---|---|
-| ⚠ LDAP 密碼以明文存在公開 repo | `common/dex/overlays/ldap-server/ldap-helm.yaml` 的 `LDAP_ADMIN_PASSWORD`、`LDAP_CONFIG_ADMIN_PASSWORD`，以及 `common/dex/overlays/ldap/config-map.yaml` 的 `bindPW` | 更換 LDAP 密碼；改成由叢集上的 Secret 提供（像 `qnap-config` 一樣由 `apply.sh` 寫入），git 只留空值 |
-| ⚠ QNAP 密碼仍在 git 歷史中 | 已從目前的檔案移除，但舊的 commit 和上游 `wycc/cgu-manifests` 的分支看得到 | 到三台 QNAP 更換 `qnapuser` 密碼，再更新 GitHub Environments 的 `QNAP_PASSWORD` |
-| `cgu-monitor` 基礎映像 | `cgu/monitor/Dockerfile` 使用 `python:3.9-slim`，Python 3.9 已於 2025-10 停止支援 | 升級到 `python:3.12-slim`；改了之後 `images.yml` 會自動建置並部署到模擬環境 |
-| 文件裡寫死個人目錄 | `cgu/groupshare/README.md`、`docs/certificate-maintenance.md` 的測試指令用 `/home/mark/work/AI_Centre_Admin/...` | 改寫成「AI_LDAP_admin repo 的 `groupshare/` 目錄」 |
-| 用途不明的大檔 | 根目錄的 `remove.yal`（6.8 MB 的 render 快照）與 `prom.yaml`（和 `cgu/monitor/prom.yaml` 只差 `release` 標籤） | 確認沒人在用後刪除 |
-| 缺少說明文件 | `cgu/monitor`、`cgu/qnap-controller`、`cgu/daemonset_watcher`、`cgu/notebook-external-access-controller` | 各補一份 README |
+| ⚠ LDAP 密碼以明文存在公開 repo | `common/dex/overlays/ldap-server/ldap-helm.yaml` 的 `LDAP_ADMIN_PASSWORD`、`LDAP_CONFIG_ADMIN_PASSWORD`，同一檔案裡複寫（olcSyncRepl）設定的 `credentials=`，以及 `common/dex/overlays/ldap/config-map.yaml` 的 `bindPW` | 見下方「LDAP 密碼的處理步驟」，需要在正式 LDAP 上操作，要由負責人執行 |
+| ⚠ QNAP 密碼仍在 git 歷史中 | 已從目前的檔案移除，但舊的 commit 和上游 `wycc/cgu-manifests` 的分支看得到 | 到三台 QNAP 更換 `qnapuser` 密碼，再更新 GitHub Environments 的 `QNAP_PASSWORD`（[argocd/README.md 第 11.1 節](../argocd/README.md#111-github-environments正式叢集的-envinicgu-deployyml-用)） |
+
+**LDAP 密碼的處理步驟**（同一組密碼出現在 4 種地方，要一起改，否則複寫或登入會斷）
+
+1. 在正式 LDAP 上改密碼：`cn=admin,dc=example,dc=org`（資料）和 `cn=admin,cn=config`（設定）各用 `ldapmodify` 改一次。
+   只改 Secret 沒有用：bitnami openldap 只在第一次初始化時讀 `LDAP_ADMIN_PASSWORD`。
+2. 三台 openldap 之間的複寫設定 `olcSyncRepl ... credentials=` 也要用 `ldapmodify` 改成新密碼。
+3. 新密碼放到叢集上的 Secret，由 `apply.sh` 從 env.ini（GitHub Environment 的 Secret）寫入，像 `qnap-config` 一樣；
+   git 裡的 `ldap-helm.yaml` Secret 和 `credentials=` 改成空值或佔位字串。
+4. Dex 的 `bindPW` 改成讀環境變數（Dex 設定檔支援 `$VAR` 展開），環境變數從同一個 Secret 來。
+5. 其他用到 LDAP 管理員密碼的地方（例如 `ldap` namespace 的 backend、`openldap-ltb-passwd`）一起換掉，最後在每台 openldap 上
+   確認可以登入、複寫正常。
+
+### 已處理（2026-12-22）
+
+| 項目 | 處理方式 |
+|---|---|
+| `cgu-monitor` 基礎映像 | `cgu/monitor/Dockerfile` 改用 `python:3.12-slim`；用 podman 建置後對模擬叢集執行，指標輸出正常。push 後 `images.yml` 會自動建置到 ghcr.io 並部署到模擬環境 |
+| 文件裡寫死個人目錄 | 測試指令改成 `cd "$AI_LDAP_ADMIN/..."`（AI_LDAP_admin repo 的 clone 位置）；`migration-to-23-6.md` 是當時的紀錄，路徑保留原樣並加註說明 |
+| 用途不明的大檔 | 刪除根目錄的 `remove.yal` 和 `prom.yaml`：repo 裡沒有任何腳本或 kustomization 引用它們，`cgu/monitor/prom.yaml` 才是實際部署的版本。需要時可從 git 歷史找回 |
+| 缺少說明文件 | 補上 `cgu/monitor`、`cgu/qnap-controller`、`cgu/daemonset_watcher`、`cgu/notebook-external-access-controller` 的 README |
