@@ -1,7 +1,7 @@
 #!/bin/bash
 # Block the simulation VMs (libvirt network k8s-net, 192.168.123.0/24) from reaching production
 # networks, as a last line of defence behind the kustomize patches in sim-patches.yaml.
-# Run once on the host:  sudo bash ~/cgu/argocd-sim/host-egress-guard.sh
+# Run once on the host:  sudo bash argocd/host-egress-guard.sh
 # Remove:                sudo systemctl disable --now cgu-sim-egress-guard && sudo rm /etc/nftables-cgu-sim-guard.nft /etc/systemd/system/cgu-sim-egress-guard.service
 set -euo pipefail
 

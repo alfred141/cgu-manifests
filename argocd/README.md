@@ -9,7 +9,8 @@
 - Application 讀取的部署來源：`https://github.com/alfred141/cgu-manifests.git`，分支 `argocd-10-layers`，
   設定在 `gen.py` 的 `REPO` / `REVISION`
 - **CI/CD**：push 到 `argocd-10-layers` 後由 GitHub Actions 檢查、建置映像檔，Argo CD 自動部署，見第 11 節
-- **一個指令安裝**：`bash argocd/install.sh`，從空叢集約 7 分鐘全部 Healthy，見第 7 節；還能再加速的地方見第 12 節
+- **一個指令安裝**：`bash argocd/install.sh`，從空叢集約 7 分鐘全部 Healthy，最後自動建好測試登入帳號，見第 7 節；
+  主機上的映像檔快取和 `sim-up.sh` 見第 10 節，還能再加速的地方見第 12 節
 
 ---
 
@@ -141,7 +142,8 @@ cgu-manifests/
 | **`sim-patches.yaml`** | **取代 env.ini**。以元件目錄分組，把指向正式環境的值換成模擬值，見第 6 節；另外做幾個模擬環境才需要的調整。 |
 | **`verify.py`** | 離線驗證，不需要連叢集。它照 Argo CD 的方式，把 image 和 patch 寫進每個來源的 kustomization 後 build，然後檢查三件事：<br>① 不含模擬 patch 時，10 層合起來和 `kustomize build example` 完全相同（585 個物件）<br>② 每個模擬 patch 都真的改到物件；kustomize 遇到對不上的 patch 不會報錯<br>③ 最終輸出沒有任何正式環境位址<br>需要 kustomize v5.4.2，和 Argo CD 2.12 內建的版本相同。 |
 | **`argocd-cm-patch.yaml`** | **取代 `preserve_live_state.py`**。Argo CD 的全域忽略規則，列出由叢集自己管理、不算差異的欄位：<br>• webhook 和 CRD 的 caBundle（cert-manager 注入）<br>• aggregated ClusterRole 的 rules<br>• cert-manager 改寫的時間格式（`9600h` → `9600h0m0s`）<br>• K8s 1.26 自動補在 StatefulSet `volumeClaimTemplates` 的 `apiVersion/kind`<br>少了它，Argo CD 會一直顯示 OutOfSync。 |
-| **`install.sh`** | 一個指令部署：檢查叢集、模擬 NFS、套用 argocd-cm、建立 root Application，再等待各層 Healthy。見第 7 節。 |
+| **`install.sh`** | 一個指令部署：檢查叢集、模擬 NFS、套用 argocd-cm、建立 root Application，等待各層 Healthy，最後執行 `sim-seed.sh`。見第 7 節。 |
+| **`sim-seed.sh`** | 建立測試資料：LDAP 帳號 `user` 和 `ou=Groups`。密碼存在 `.sim-user-password`（第一次執行時產生，不進 git）；LDAP 管理員密碼從 pod 讀取。見第 9 節。 |
 | **`bootstrap/groupshare-ca/`** | `cgu-08` 的 PreSync hook Job，取代手動的 `bootstrap.sh secrets`，在叢集內產生 groupshare webhook 的 CA Secret。 |
 | **`sim-nfs.sh`** | 在 k8s-master 架 NFS server（`192.168.123.11:/srv/nfs/shared`，含 `_namespaces/`），代替正式的 QNAP。 |
 | **`host-egress-guard.sh`** | 用 root 在 VM 所在的主機執行。以 nftables 擋住 VM 連往正式網段 120.126.23.0/24 和 10.100.0.0/16，並安裝成開機自動啟用的 systemd 服務。這是最後一道防線：萬一 patch 漏了，或閉源映像內部寫死了正式位址，也連不出去。 |
@@ -222,8 +224,11 @@ bash argocd/install.sh
 3. **模擬 NFS**：執行 `sim-nfs.sh`。
 4. **Argo CD 設定**：套用 `argocd-cm-patch.yaml`，內容是忽略規則和 Application 健康檢查。
 5. **root Application**：`kubectl apply -f root-app.yaml`，接下來都由 Argo CD 自動完成。
-6. **等待並回報**：每一層 Healthy 時印出經過的秒數，全部完成後結束；超過 60 分鐘還沒完成就列出狀態並失敗。
-   加上 `--no-wait` 可以只做 1–5 步。
+6. **等待並回報**：每一層 Healthy 時印出經過的秒數；超過 60 分鐘還沒完成就列出狀態並失敗。
+7. **重新比對 root app**：對 `cgu-root` 做一次 hard refresh，消除剛裝完時短暫的 OutOfSync。
+8. **測試資料**：執行 `sim-seed.sh`，建好 LDAP 測試帳號 `user`。
+
+選項：`--no-wait` 只做 1–5 步；`--no-seed` 照常等待，但不建立測試帳號。
 
 **root Application 怎麼一層一層部署**
 
@@ -258,9 +263,10 @@ bash argocd/install.sh
 | cgu-08-cgu-storage | +400s（PreSync hook 13 秒完成，webhook CA 自動注入） |
 | cgu-09-nvidia-device-plugin | +410s |
 
-- 這次 VM 上還留著映像檔，所以時間偏快。換成全新 VM 時，大部分時間會花在下載映像檔，見第 12 節。
-- 剛裝完時 `cgu-root` 可能短暫顯示 OutOfSync，原因是 Argo CD 還留著 `cgu-09` 變更前的比對結果。
-  實際設定和 git 一致，強制重新整理（hard refresh）後就是 Synced。
+- 這次 VM 上還留著映像檔，所以時間偏快。換成全新 VM 時，大部分時間會花在下載映像檔，主機上的映像檔快取可以避免這段時間，見第 10 節。
+- 這次測試時，剛裝完的 `cgu-root` 短暫顯示 OutOfSync，原因是 Argo CD 還留著 `cgu-09` 變更前的比對結果；
+  實際設定和 git 一致，hard refresh 後就是 Synced。現在 `install.sh` 第 7 步會自動做這個 hard refresh
+  （`--no-wait` 時不做）；等 150 秒還不是 Synced 只會印出警告，不會失敗。
 
 **手動逐層部署**：要觀察每一層時，可以不用 install.sh，改成照舊在 UI 依序按 SYNC。這時要先套用
 `argocd-cm-patch.yaml`，再把 Application 的 `automated` 拿掉。
@@ -302,7 +308,7 @@ bash argocd/install.sh
 |---|---|
 | groupshare webhook CA（`kubeflow/groupshare-webhook-ca-2026`、`groupshare-webhook-trust`） | 自動：`cgu-08` 的 PreSync hook 會產生，重建叢集不用手動做 |
 | Argo CD 的忽略規則和 Application 健康檢查 | `install.sh` 會套用 `argocd-cm-patch.yaml` |
-| LDAP 測試帳號 `user` 和 `ou=Groups` | 手動 `ldapadd`，見下方 |
+| LDAP 測試帳號 `user` 和 `ou=Groups` | 自動：`install.sh` 最後執行 `sim-seed.sh`，也可以單獨執行 `bash argocd/sim-seed.sh` |
 | Argo CD admin 密碼 | 安裝 Argo CD 時產生，存在 Secret `argocd-initial-admin-secret` |
 
 ### 測試登入帳號（模擬環境）
@@ -311,7 +317,9 @@ bash argocd/install.sh
   `kubeflow-user-example-com` 的 owner。
 - 同時建立了 `ou=Groups`，因為 Dex 的 groupSearch 需要它。
 - 登入帳號是 `user`，密碼存在本機的 `argocd/.sim-user-password`。這個檔案的權限是 600，並且被 git 排除。
-- 如果 openldap 的 PVC 被刪掉，要重新加一次。
+- `sim-seed.sh` 可以重複執行：已存在的項目會保留；如果帳號的密碼和 `.sim-user-password` 不同，會改回檔案裡的密碼。
+  最後確認 3 台 openldap 都能用這組帳密登入。
+- `.sim-user-password` 不存在時會產生新的密碼。重建叢集時保留這個檔案，密碼就不會變。
 - `ldap_backend` 有自己的使用者資料庫，pod-killer 每天 02:30 會呼叫它做刪除檢查。如果帳號突然不能登入，
   可能是被清掉了。
 
@@ -320,7 +328,44 @@ bash argocd/install.sh
 ## 10. 測試環境
 
 驗證用的叢集建在一台 RHEL 10 主機（24 核 / 125 GB）上的 3 台 KVM VM。網路是 libvirt NAT
-`192.168.123.0/24`。建立 VM 和叢集的腳本是主機專用的，沒有放進 repo。
+`192.168.123.0/24`。建立 VM 和叢集的腳本是主機專用的，放在主機的 `~/k8s-vms/`，沒有放進 repo：
+
+| 腳本 | 用途 | 需要 root |
+|---|---|---|
+| `host-setup.sh`、`create-vms.sh` | 安裝 KVM，建立網路和 3 台 VM | 是 |
+| `k8s-node-setup.sh` | 每台 VM 的 containerd 1.7 和 kubeadm 1.26.15，並把映像檔來源設成先找主機快取 | 在 VM 內用 sudo |
+| `cluster-up.sh` | kubeadm init / join、Flannel、Argo CD | 否 |
+| `registry-cache.sh` | 主機上的映像檔快取（見下方） | 否，但防火牆要開一次 port |
+| `warm-cache.py` | 把叢集用到的映像檔預先抓進快取 | 否 |
+| **`sim-up.sh`** | **一個指令**：快取 → （`--reset` 時清空叢集）→ `cluster-up.sh` → `install.sh`。固定使用 `~/.kube/config`，不理會 shell 裡的 `KUBECONFIG`；`cluster-up.sh` 也會先確認 kubectl 指向 k8s-master 才開始寫入 | 否 |
+
+```
+bash ~/k8s-vms/sim-up.sh            # 3 台 VM 要已建立並開機；補齊快取、K8s、Argo CD、CGU 部署，在正常的叢集上重跑也安全
+bash ~/k8s-vms/sim-up.sh --reset    # 先清空叢集（kubeadm reset、模擬 NFS 資料），會要求輸入 reset 確認
+```
+
+**映像檔快取**：主機上用 rootless podman 跑 5 個 `registry:3` pull-through cache，只聽 libvirt 網卡 192.168.123.1。
+
+| port | 上游 |
+|---|---|
+| 5001 | docker.io |
+| 5002 | gcr.io |
+| 5003 | quay.io |
+| 5004 | ghcr.io |
+| 5005 | registry.k8s.io |
+
+- VM 的 containerd 透過 `/etc/containerd/certs.d/<registry>/hosts.toml` 先找快取；快取連不到時自動改從原本的 registry 下載，
+  所以快取停掉只會變慢，不會失敗。
+- 快取的資料放在 `~/k8s-vms/registry-cache/`，不會過期（proxy TTL 0）。
+- `python3 ~/k8s-vms/warm-cache.py` 把叢集正在用的映像檔先抓進快取；加 `--notebooks` 連 Notebook 映像檔
+  （每個數 GB）一起抓。
+- **還沒做下面這兩行之前，VM 連不到快取**（firewalld 的 libvirt zone 擋住），containerd 會改從外網下載，
+  只是沒有加速；`registry-cache.sh` 每次執行都會檢查並提醒。快取在開機時若網卡還沒起來，會每 10 秒重試。
+- 需要 root 做一次：
+  ```
+  sudo firewall-cmd --permanent --zone=libvirt --add-port=5001-5005/tcp && sudo firewall-cmd --reload
+  sudo loginctl enable-linger alfred   # 開機自動啟動快取，不用登入
+  ```
 
 | VM | IP | CPU / 記憶體 / 磁碟 | 角色 |
 |---|---|---|---|
@@ -369,18 +414,18 @@ push 到 argocd-10-layers
 
 ---
 
-## 12. 可以再優化的地方（尚未實作）
+## 12. 可以再優化的地方
 
 依效益排序。目前 Argo CD 部署本身已經只要約 7 分鐘，剩下的時間大多花在下載映像檔和建 VM。
 
 | # | 項目 | 做法 | 預期效益 | 備註 |
 |---|---|---|---|---|
-| 1 | 映像檔快取 | 在主機架 pull-through cache（registry 或 zot），3 台 VM 的 containerd 都設成先找這個 mirror | 全新 VM 下載 Kubeflow 一百多個映像檔通常要 20–40 分鐘；有快取後每個映像檔只從外網下載一次，也不會被 Docker Hub 限流 | 主機防火牆要開一個 port，需要 sudo |
+| 1 | 映像檔快取 | ✅ 腳本已完成：`registry-cache.sh`、`warm-cache.py`，見第 10 節。⚠ 還要用 sudo 開防火牆 port 並開 linger，在那之前 VM 連不到快取，仍然從外網下載 | 全新 VM 不必再從外網下載 Kubeflow 的映像檔，也不會被 Docker Hub 限流 | 需要 root 做一次 |
 | 2 | 預先做好的 VM 範本 | 做一個已經裝好 containerd 1.7、kubeadm 1.26.15，也預先下載好映像檔的 qcow2 範本，建 VM 時直接複製 | 建 VM 加 kubeadm init 壓到約 2–3 分鐘，不用重灌 Ubuntu 和跑 apt | 主機專用，不放進 repo |
 | 3 | openldap 平行啟動 | 在 `sim-patches.yaml` 把 openldap StatefulSet 的 `podManagementPolicy` 改成 `Parallel` | `cgu-02-auth` 是最慢的一層（144 秒），約可省 1–2 分鐘 | 只在模擬環境，不改 `example/` |
 | 4 | 合併互不相依的層 | 06（user-kserve）、07（cgu）、09（nvidia-device-plugin）放到同一個 wave | 約省 40 秒（每次換 wave 要等 10–20 秒） | 會偏離原本 10 層的順序，效益小 |
-| 5a | 一個指令從零到好 | 用 `make sim-up` 之類的指令，把 `cluster-up.sh` 和 `install.sh` 串起來 | 重建只要一個指令 | |
-| 5b | 自動建立測試資料 | 加一個只在模擬環境用的 Job，自動建好 LDAP 帳號 `user`、`ou=Groups` 和測試 Notebook | 重建後不用手動 `ldapadd` | 密碼不能寫進 git |
-| 5c | 修掉 OutOfSync 的小狀況 | `install.sh` 結束前對 `cgu-root` 做一次 hard refresh | 裝完不會短暫顯示 OutOfSync | |
+| 5a | ~~一個指令從零到好~~ | ✅ 已完成：`~/k8s-vms/sim-up.sh`，見第 10 節 | 重建只要一個指令 | |
+| 5b | ~~自動建立測試資料~~ | ✅ 已完成：`sim-seed.sh`，由 `install.sh` 執行，見第 9 節 | 重建後不用手動 `ldapadd` | 測試 Notebook 沒有自動建立：映像檔約 19 GB，開不開由使用者決定 |
+| 5c | ~~修掉 OutOfSync 的小狀況~~ | ✅ 已完成：`install.sh` 第 7 步會對 `cgu-root` 做 hard refresh | 裝完時 root app 不再停在過時的 OutOfSync | `--no-wait` 時不做 |
 
-建議先做 1 和 5：它們讓每次重建都很快，也不用再手動補東西，而且都不會改到正式環境的設定。
+1 和 5 已經完成。2 需要 root 操作 VM 磁碟；3 要改 StatefulSet 不可變更的欄位，必須刪掉重建 openldap；4 效益小。
