@@ -59,12 +59,10 @@ cgu-manifests/
 ├── preserve_live_state.py       ← apply.sh 用：重新套用時保留叢集自己管理的欄位
 ├── qnap.sh、addqnap.py          ← 把 env.ini 的 QNAP 帳密寫進 qnap-config 和各 namespace 的 Secret
 ├── env.ini、env.ini.4 / .6 / .25 ← 各正式叢集的設定，不進 git（.gitignore）；值放在 GitHub Environments cgu-25 / cgu-4 / cgu-6
-├── env.ini.example、enf.ini.example ← 設定範本
+├── env.ini.example              ← 設定範本
 ├── mps.config、nomps.config     ← NVIDIA device plugin 的 MPS 設定（apply.sh 與 cgu-09 共用）
 ├── prom.yaml                    ← node-resource-monitor 的 ServiceMonitor（與 cgu/monitor/prom.yaml 版本不同）
 ├── remove.yal                   ← 一份完整 render 出來的 manifests（約 13 萬行），推測是移除用
-├── log-250928-*.txt             ← 2025-09-28 執行 apply.sh 的紀錄
-├── index.html                   ← Dex 登入頁面的 HTML
 │
 ├── docs/、proposals/            ← Kubeflow 官方文件與提案
 ├── hack/                        ← 官方的同步與安裝腳本（sync-*-manifests.sh 等）
