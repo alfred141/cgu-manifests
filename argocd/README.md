@@ -11,6 +11,70 @@
 
 ---
 
+## 專案目錄總覽
+
+整個 repo 是 Kubeflow 官方 manifests（以 1.8 / Istio 1.17 為基礎，版本對照見 `README_orig.md`）加上 CGU 自己開發的元件。
+標示 ✅ 的表示有被 `example/kustomization.yaml` 部署，也就是會進到這 10 層。
+
+```
+cgu-manifests/
+├── example/kustomization.yaml   ← 部署入口：列出要部署的所有元件（apply.sh 和這 10 層都以它為準）
+│
+├── common/                      ← Kubeflow 共用基礎元件（官方）
+│   ├── cert-manager/            ✅ 憑證管理                         → cgu-00
+│   ├── istio-1-17/              ✅ Istio 1.17（crds、install、gateway）→ cgu-01、cgu-04
+│   ├── oidc-client/             ✅ oidc-authservice 登入閘道          → cgu-02
+│   ├── dex/                     ✅ Dex 登入，CGU 加了 overlays：      → cgu-02
+│   │   └── overlays/ldap, ldap-backend, ldap-server, pod-killer     （CGU 的 LDAP 帳號系統）
+│   ├── knative/                 ✅ Knative serving / eventing         → cgu-03
+│   ├── kubeflow-namespace/      ✅                                    → cgu-04
+│   ├── kubeflow-roles/          ✅                                    → cgu-04
+│   ├── user-namespace/          ✅ 預設使用者 kubeflow-user-example-com → cgu-06
+│   └── istio、istio-1-16、istio-cni-1-17                             （舊版或未使用）
+│
+├── apps/                        ← Kubeflow 應用（官方）
+│   ├── katib、centraldashboard、admission-webhook、jupyter、profiles、
+│   │   pvcviewer-controller、volumes-web-app、tensorboard、
+│   │   training-operator        ✅                                    → cgu-05
+│   └── pipeline、kfp-tekton、kubebench、competition                  （未部署；pipeline 在 example 裡被註解掉）
+│
+├── contrib/                     ← 社群元件（官方）
+│   ├── kserve/                  ✅ KServe 與 models-web-app           → cgu-06
+│   └── bentoml、metacontroller、networkpolicies、ray、seldon         （未部署）
+│
+├── cgu/                         ← CGU 自己開發的元件
+│   ├── monitor/                 ✅ 節點資源監控（prom-app，含 Dockerfile 原始碼）→ cgu-07
+│   ├── qnap-controller/         ✅ 把 qnap-config 複製成各使用者 namespace 的 Secret → cgu-07
+│   ├── daemonset_watcher/       ✅ pullimage：預先在各節點拉映像       → cgu-07
+│   ├── notebook-external-access-controller/ ✅ Notebook 對外存取（含 webhook）→ cgu-07
+│   ├── groupshare/              ✅ 群組共享 NFS（controller、webhook、bootstrap.sh、check.sh、使用手冊）→ cgu-08
+│   ├── namespace_share/         ✅ namespace 共享 NFS                 → cgu-08
+│   ├── check-groupshare-namespace-share.sh    （檢查 groupshare / namespace-share 狀態）
+│   └── cleanup-groupshare-namespace-share.sh  （清除 groupshare / namespace-share）
+│
+├── argocd/                      ← 本目錄：Argo CD 10 層設定
+│
+├── apply.sh                     ← 原本的部署腳本（讀 env.ini，見第 2 節）
+├── preserve_live_state.py       ← apply.sh 用：重新套用時保留叢集自己管理的欄位
+├── qnap.sh、addqnap.py          ← 把 env.ini 的 QNAP 帳密寫進 qnap-config 和各 namespace 的 Secret
+├── env.ini、env.ini.4 / .6 / .25 ← 各正式叢集的設定（MASTER_IP、QNAP_IP、QNAP 帳密、NFS 路徑）⚠ 含正式密碼
+├── env.ini.example、enf.ini.example ← 設定範本
+├── mps.config、nomps.config     ← NVIDIA device plugin 的 MPS 設定（apply.sh 與 cgu-09 共用）
+├── prom.yaml                    ← node-resource-monitor 的 ServiceMonitor（與 cgu/monitor/prom.yaml 版本不同）
+├── remove.yal                   ← 一份完整 render 出來的 manifests（約 13 萬行），推測是移除用
+├── log-250928-*.txt             ← 2025-09-28 執行 apply.sh 的紀錄
+├── index.html                   ← Dex 登入頁面的 HTML
+│
+├── docs/、proposals/            ← Kubeflow 官方文件與提案
+├── hack/                        ← 官方的同步與安裝腳本（sync-*-manifests.sh 等）
+├── tests/、.github/、prow_config.yaml、go.mod、OWNERS ← 官方 CI 與測試
+└── README_orig.md、LICENSE      ← 官方原始 README 與授權
+```
+
+> ⚠ `env.ini*` 和 `cgu/qnap-controller/deployment.yaml` 都含有正式 QNAP 的帳密，而這個 repo 是公開的。
+
+---
+
 ## 1. 10 層怎麼分
 
 每個 Application 就是 `example/kustomization.yaml` 清單裡的一段，所有段落加起來等於整份清單。
