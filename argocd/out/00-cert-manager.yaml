@@ -20,6 +20,7 @@ spec:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
       - docker.io/cguaicadmin/ldap_backend:v2610121415
+      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
   - repoURL: https://github.com/alfred141/cgu-manifests.git
     targetRevision: argocd-10-layers
     path: common/cert-manager/kubeflow-issuer/base
@@ -27,6 +28,7 @@ spec:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
       - docker.io/cguaicadmin/ldap_backend:v2610121415
+      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
   syncPolicy:
     automated:
       prune: false

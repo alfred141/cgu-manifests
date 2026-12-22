@@ -20,6 +20,7 @@ spec:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
       - docker.io/cguaicadmin/ldap_backend:v2610121415
+      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
       patches:
       - target:
           kind: PersistentVolumeClaim
@@ -31,6 +32,7 @@ spec:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
       - docker.io/cguaicadmin/ldap_backend:v2610121415
+      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
   - repoURL: https://github.com/alfred141/cgu-manifests.git
     targetRevision: argocd-10-layers
     path: apps/admission-webhook/upstream/overlays/cert-manager
@@ -38,6 +40,7 @@ spec:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
       - docker.io/cguaicadmin/ldap_backend:v2610121415
+      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
   - repoURL: https://github.com/alfred141/cgu-manifests.git
     targetRevision: argocd-10-layers
     path: apps/jupyter/jupyter-web-app/upstream/overlays/istio
@@ -45,6 +48,7 @@ spec:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
       - docker.io/cguaicadmin/ldap_backend:v2610121415
+      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
       patches:
       - target:
           version: v1
@@ -65,6 +69,7 @@ spec:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
       - docker.io/cguaicadmin/ldap_backend:v2610121415
+      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
   - repoURL: https://github.com/alfred141/cgu-manifests.git
     targetRevision: argocd-10-layers
     path: apps/profiles/upstream/overlays/kubeflow
@@ -72,6 +77,7 @@ spec:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
       - docker.io/cguaicadmin/ldap_backend:v2610121415
+      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
   - repoURL: https://github.com/alfred141/cgu-manifests.git
     targetRevision: argocd-10-layers
     path: apps/pvcviewer-controller/upstream/base
@@ -79,6 +85,7 @@ spec:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
       - docker.io/cguaicadmin/ldap_backend:v2610121415
+      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
   - repoURL: https://github.com/alfred141/cgu-manifests.git
     targetRevision: argocd-10-layers
     path: apps/volumes-web-app/upstream/overlays/istio
@@ -86,6 +93,7 @@ spec:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
       - docker.io/cguaicadmin/ldap_backend:v2610121415
+      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
   - repoURL: https://github.com/alfred141/cgu-manifests.git
     targetRevision: argocd-10-layers
     path: apps/tensorboard/tensorboard-controller/upstream/overlays/kubeflow
@@ -93,6 +101,7 @@ spec:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
       - docker.io/cguaicadmin/ldap_backend:v2610121415
+      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
   - repoURL: https://github.com/alfred141/cgu-manifests.git
     targetRevision: argocd-10-layers
     path: apps/tensorboard/tensorboards-web-app/upstream/overlays/istio
@@ -100,6 +109,7 @@ spec:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
       - docker.io/cguaicadmin/ldap_backend:v2610121415
+      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
   - repoURL: https://github.com/alfred141/cgu-manifests.git
     targetRevision: argocd-10-layers
     path: apps/training-operator/upstream/overlays/kubeflow
@@ -107,6 +117,7 @@ spec:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
       - docker.io/cguaicadmin/ldap_backend:v2610121415
+      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
   syncPolicy:
     automated:
       prune: false

@@ -20,6 +20,7 @@ spec:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
       - docker.io/cguaicadmin/ldap_backend:v2610121415
+      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
       patches:
       - target:
           kind: PersistentVolumeClaim
@@ -35,6 +36,7 @@ spec:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
       - docker.io/cguaicadmin/ldap_backend:v2610121415
+      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
   - repoURL: https://github.com/alfred141/cgu-manifests.git
     targetRevision: argocd-10-layers
     path: common/dex/overlays/ldap-backend
@@ -42,6 +44,7 @@ spec:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
       - docker.io/cguaicadmin/ldap_backend:v2610121415
+      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
       patches:
       - target:
           kind: PersistentVolumeClaim
@@ -59,6 +62,7 @@ spec:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
       - docker.io/cguaicadmin/ldap_backend:v2610121415
+      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
       patches:
       - target:
           kind: Ingress
@@ -77,6 +81,7 @@ spec:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
       - docker.io/cguaicadmin/ldap_backend:v2610121415
+      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
       patches:
       - target:
           kind: Service
