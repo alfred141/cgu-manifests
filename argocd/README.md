@@ -72,7 +72,8 @@ cgu-manifests/
 └── README_orig.md、LICENSE      ← 官方原始 README 與授權
 ```
 
-> ⚠ `env.ini*` 已移出 git，正式值改放在 GitHub Environments（Secrets：`MASTER_IP`、`QNAP_IP`、`QNAP_USERNAME`、`QNAP_PASSWORD`；Variables：`QNAP_MOUNT`、`QNAP_SHARED_NAMESPACE`、`QNAP_NFS_DEPLOYMENT`、`APPLY_SKIP_NAMESPACES`），由 `.github/workflows/cgu-deploy.yml` 產生 `env.ini`。但舊的 commit 仍看得到原本的密碼，必須到 QNAP 更換。`cgu/qnap-controller/deployment.yaml` 仍含有 QNAP 帳密。
+> ⚠ `env.ini*` 已移出 git，正式值改放在 GitHub Environments（Secrets：`MASTER_IP`、`QNAP_IP`、`QNAP_USERNAME`、`QNAP_PASSWORD`；Variables：`QNAP_MOUNT`、`QNAP_SHARED_NAMESPACE`、`QNAP_NFS_DEPLOYMENT`、`APPLY_SKIP_NAMESPACES`），由 `.github/workflows/cgu-deploy.yml` 產生 `env.ini`。但舊的 commit 仍看得到原本的密碼，必須到 QNAP 更換。`cgu/qnap-controller/deployment.yaml` 的 `qnap-config` 已改成空值。
+> ⚠ `common/dex/overlays/ldap-server/ldap-helm.yaml`（LDAP 管理員密碼）與 `common/dex/overlays/ldap/config-map.yaml`（`bindPW`）仍是明文密碼，見 [docs/README.md 的待處理事項](../docs/README.md#待處理事項)。
 
 ---
 
@@ -193,8 +194,8 @@ push 之後 `cgu-root` 會自動套用新的 `out/`，各層 Application 再自�
 
 repo 有用到但沒有定義的 namespace `cgu` 和 `kf-storage`，由 Application 的 `CreateNamespace=true` 建立。
 
-> **注意**：`cgu/qnap-controller/deployment.yaml` 裡的 `qnap-config` 存的是正式 QNAP 的帳密。
-> base64 只是編碼，等於公開在 GitHub 上，建議更換密碼。
+> **注意**：`cgu/qnap-controller/deployment.yaml` 裡的 `qnap-config` 在 git 裡是空值（舊的 commit 仍有正式 QNAP 帳密，需更換密碼）。
+> 正式環境由 `apply.sh` / `qnap.sh` 從 `env.ini` 寫入；模擬環境由上面的 patch 換成假值。
 
 **在模擬環境絕對不要搭配 repo 的 `env.ini` 執行** `apply.sh`、`qnap.sh`、`addqnap.py`、
 `preserve_live_state.py`、`bootstrap.sh nfs`、`check.sh`。它們會把正式 QNAP 的位址和密碼寫進叢集，

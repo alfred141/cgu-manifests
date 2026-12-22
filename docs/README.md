@@ -70,3 +70,18 @@
 | [TestFramework.md](TestFramework.md) | 2019 年的測試框架構想 | ⚠ 過時，僅供歷史參考 |
 | `image_lists/` | `hack/extract_images.sh` 輸出映像檔清單的位置 | 目前是空的 |
 | [proposals/](../proposals) | Kubeflow Manifests WG 的設計提案 | 可參考 |
+
+---
+
+## 待處理事項
+
+整理 repo 時發現、需要負責的人決定或配合的事：
+
+| 項目 | 說明 | 建議 |
+|---|---|---|
+| ⚠ LDAP 密碼以明文存在公開 repo | `common/dex/overlays/ldap-server/ldap-helm.yaml` 的 `LDAP_ADMIN_PASSWORD`、`LDAP_CONFIG_ADMIN_PASSWORD`，以及 `common/dex/overlays/ldap/config-map.yaml` 的 `bindPW` | 更換 LDAP 密碼；改成由叢集上的 Secret 提供（像 `qnap-config` 一樣由 `apply.sh` 寫入），git 只留空值 |
+| ⚠ QNAP 密碼仍在 git 歷史中 | 已從目前的檔案移除，但舊的 commit 和上游 `wycc/cgu-manifests` 的分支看得到 | 到三台 QNAP 更換 `qnapuser` 密碼，再更新 GitHub Environments 的 `QNAP_PASSWORD` |
+| `cgu-monitor` 基礎映像 | `cgu/monitor/Dockerfile` 使用 `python:3.9-slim`，Python 3.9 已於 2025-10 停止支援 | 升級到 `python:3.12-slim`；改了之後 `images.yml` 會自動建置並部署到模擬環境 |
+| 文件裡寫死個人目錄 | `cgu/groupshare/README.md`、`docs/certificate-maintenance.md` 的測試指令用 `/home/mark/work/AI_Centre_Admin/...` | 改寫成「AI_LDAP_admin repo 的 `groupshare/` 目錄」 |
+| 用途不明的大檔 | 根目錄的 `remove.yal`（6.8 MB 的 render 快照）與 `prom.yaml`（和 `cgu/monitor/prom.yaml` 只差 `release` 標籤） | 確認沒人在用後刪除 |
+| 缺少說明文件 | `cgu/monitor`、`cgu/qnap-controller`、`cgu/daemonset_watcher`、`cgu/notebook-external-access-controller` | 各補一份 README |
