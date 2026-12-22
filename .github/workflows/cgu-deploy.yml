@@ -1,0 +1,57 @@
+# 從 GitHub Environment（cgu-25 / cgu-4 / cgu-6）的 Secrets 與 Variables 產生 env.ini，
+# 在該叢集的 self-hosted runner 上執行。
+#   check：只跑唯讀的 cgu/groupshare/scripts/check.sh（預設）
+#   apply：執行整個 apply.sh；會刪除重建 istio-ingressgateway，全體使用者短暫斷線
+name: cgu-deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 目標叢集
+        type: choice
+        options: [cgu-25, cgu-4, cgu-6]
+      mode:
+        description: check = 唯讀檢查；apply = 執行 apply.sh（會中斷服務）
+        type: choice
+        default: check
+        options: [check, apply]
+
+jobs:
+  run:
+    runs-on: [self-hosted, "${{ inputs.environment }}"]
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 產生 env.ini
+        env:
+          MASTER_IP: ${{ secrets.MASTER_IP }}
+          QNAP_IP: ${{ secrets.QNAP_IP }}
+          QNAP_USERNAME: ${{ secrets.QNAP_USERNAME }}
+          QNAP_PASSWORD: ${{ secrets.QNAP_PASSWORD }}
+          QNAP_MOUNT: ${{ vars.QNAP_MOUNT }}
+          QNAP_SHARED_NAMESPACE: ${{ vars.QNAP_SHARED_NAMESPACE }}
+          QNAP_NFS_DEPLOYMENT: ${{ vars.QNAP_NFS_DEPLOYMENT }}
+          APPLY_SKIP_NAMESPACES: ${{ vars.APPLY_SKIP_NAMESPACES }}
+        run: |
+          umask 077
+          {
+            for k in MASTER_IP QNAP_IP QNAP_USERNAME QNAP_PASSWORD QNAP_MOUNT \
+                     QNAP_SHARED_NAMESPACE QNAP_NFS_DEPLOYMENT APPLY_SKIP_NAMESPACES; do
+              [ -n "${!k}" ] && printf '%s=%s\n' "$k" "${!k}"
+            done
+          } > env.ini
+          echo "env.ini 已產生（$(wc -l < env.ini) 個設定）"
+
+      - name: 唯讀檢查
+        if: inputs.mode == 'check'
+        run: bash cgu/groupshare/scripts/check.sh env.ini
+
+      - name: 執行 apply.sh
+        if: inputs.mode == 'apply'
+        run: ./apply.sh
+
+      - name: 刪除 env.ini
+        if: always()
+        run: rm -f env.ini

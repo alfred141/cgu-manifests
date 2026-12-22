@@ -57,7 +57,7 @@ cgu-manifests/
 ├── apply.sh                     ← 原本的部署腳本（讀 env.ini，見第 2 節）
 ├── preserve_live_state.py       ← apply.sh 用：重新套用時保留叢集自己管理的欄位
 ├── qnap.sh、addqnap.py          ← 把 env.ini 的 QNAP 帳密寫進 qnap-config 和各 namespace 的 Secret
-├── env.ini、env.ini.4 / .6 / .25 ← 各正式叢集的設定（MASTER_IP、QNAP_IP、QNAP 帳密、NFS 路徑）⚠ 含正式密碼
+├── env.ini、env.ini.4 / .6 / .25 ← 各正式叢集的設定，不進 git（.gitignore）；值放在 GitHub Environments cgu-25 / cgu-4 / cgu-6
 ├── env.ini.example、enf.ini.example ← 設定範本
 ├── mps.config、nomps.config     ← NVIDIA device plugin 的 MPS 設定（apply.sh 與 cgu-09 共用）
 ├── prom.yaml                    ← node-resource-monitor 的 ServiceMonitor（與 cgu/monitor/prom.yaml 版本不同）
@@ -71,7 +71,7 @@ cgu-manifests/
 └── README_orig.md、LICENSE      ← 官方原始 README 與授權
 ```
 
-> ⚠ `env.ini*` 和 `cgu/qnap-controller/deployment.yaml` 都含有正式 QNAP 的帳密，而這個 repo 是公開的。
+> ⚠ `env.ini*` 已移出 git，正式值改放在 GitHub Environments（Secrets：`MASTER_IP`、`QNAP_IP`、`QNAP_USERNAME`、`QNAP_PASSWORD`；Variables：`QNAP_MOUNT`、`QNAP_SHARED_NAMESPACE`、`QNAP_NFS_DEPLOYMENT`、`APPLY_SKIP_NAMESPACES`），由 `.github/workflows/cgu-deploy.yml` 產生 `env.ini`。但舊的 commit 仍看得到原本的密碼，必須到 QNAP 更換。`cgu/qnap-controller/deployment.yaml` 仍含有 QNAP 帳密。
 
 ---
 
