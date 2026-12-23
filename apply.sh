@@ -12,42 +12,42 @@ source env.ini
 export APPLY_SKIP_NAMESPACES
 if [ -z "$MASTER_IP" ]; then
 	echo "Please setup the environment variable MASTER_IP to be the IP address of your master in env.ini"
-	exit;
+	exit 1
 fi
 if [ -z "$QNAP_IP" ]; then
 	echo "Please setup the environment variable QNAP_IP,QNAP_USERNAME,QNAP_PASSWORD in env.ini"
-	exit;
+	exit 1
 fi
 
 if [ -z "$QNAP_PASSWORD" ]; then
 	echo "Please setup the environment variable QNAP_PASSWORD in env.ini"
-	exit;
+	exit 1
 fi
 
 if [ -z "$QNAP_USERNAME" ]; then
 	echo "Please setup the environment variable QNAP_USERNAME in env.ini"
-	exit;
+	exit 1
 fi
 
 if [ -z "$QNAP_MOUNT" ]; then
   echo "Please setup the environment variable QNAP_MOUNT in env.ini"
-  exit;
+  exit 1
 fi
 
 QNAP_MOUNT="${QNAP_MOUNT%/}"
 if [ -z "$QNAP_MOUNT" ]; then
   echo "QNAP_MOUNT in env.ini is invalid"
-  exit;
+  exit 1
 fi
 
 if [ -z "$QNAP_SHARED_NAMESPACE" ]; then
   echo "Please setup the environment variable QNAP_SHARED_NAMESPACE in env.ini"
-  exit;
+  exit 1
 fi
 
 if [ -z "$QNAP_NFS_DEPLOYMENT" ]; then
   echo "Please setup the environment variable QNAP_NFS_DEPLOYMENT in env.ini"
-  exit;
+  exit 1
 fi
 
 # LDAP admin password (GitHub Environments secret LDAP_ADMIN_PASSWORD); it is not in git.
@@ -176,36 +176,57 @@ for attempt in $(seq 1 15); do
   echo "Retrying to apply resources ($attempt/15)"
   sleep 20
 done
-kubectl patch svc -n istio-system istio-ingressgateway -p "{\"spec\":{\"externalIPs\":[\"${MASTER_IP}\"]}}"
+# Steps after the apply: run all of them even if one fails, then report every failure and exit non-zero.
+POST_FAILED=()
+post_step() {   # post_step <name> <command...>
+  local name=$1; shift
+  "$@" || { echo "apply.sh: step '$name' failed"; POST_FAILED+=("$name"); }
+}
+post_step ingress-externalIPs kubectl patch svc -n istio-system istio-ingressgateway -p "{\"spec\":{\"externalIPs\":[\"${MASTER_IP}\"]}}"
 bash cgu/groupshare/scripts/bootstrap.sh webhook || GROUPSHARE_RC=1
 # kubectl patch svc -n istio-system istio-ingressgateway -p '{"spec":{"type":"ClusterIP"}}'
-kubectl taint nodes $(hostname -s) node-role.kubernetes.io/control-plane:NoSchedule
-helm repo add nvdp https://nvidia.github.io/k8s-device-plugin
-helm repo update
+# --overwrite: without it a second run fails with "already has taint".
+post_step control-plane-taint kubectl taint nodes "$(hostname -s)" node-role.kubernetes.io/control-plane:NoSchedule --overwrite
+post_step helm-repo-add helm repo add nvdp https://nvidia.github.io/k8s-device-plugin --force-update
+post_step helm-repo-update helm repo update nvdp
 VER=0.15.1
-helm upgrade -i nvdp nvdp/nvidia-device-plugin \
+post_step nvidia-device-plugin helm upgrade -i nvdp nvdp/nvidia-device-plugin \
   --version $VER \
   --namespace nvidia-device-plugin \
   --create-namespace \
   --set compatWithCPUManager=true \
-  --set gfd.enabled=true\
+  --set gfd.enabled=true \
   --set-file config.map.default=mps.config \
   --set-file config.map.nomps=nomps.config
 
-QNAP_IP_64=`echo -n ${QNAP_IP} | base64`
-QNAP_USERNAME_64=`echo -n ${QNAP_USERNAME} | base64`
-QNAP_PASSWORD_64=`echo -n ${QNAP_PASSWORD} | base64`
-
-kubectl patch cm qnap-config -n kubeflow -p "{\"data\":{\"ip\":\"${QNAP_IP_64}\",\"username\":\"${QNAP_USERNAME_64}\",\"password\":\"${QNAP_PASSWORD_64}\"}}"
-python3 addqnap.py
+# qnap-config: the patch (with the QNAP password) goes through a mode-600 temp file, not the
+# command line, so it does not show up in `ps`.
+patch_qnap_config() {
+  local f rc=0
+  f="$(umask 077; mktemp)"
+  printf '{"data":{"ip":"%s","username":"%s","password":"%s"}}' \
+    "$(printf '%s' "$QNAP_IP" | base64 -w0)" "$(printf '%s' "$QNAP_USERNAME" | base64 -w0)" \
+    "$(printf '%s' "$QNAP_PASSWORD" | base64 -w0)" > "$f" || rc=1
+  [ "$rc" -eq 0 ] && { kubectl patch cm qnap-config -n kubeflow --type merge --patch-file "$f" || rc=1; }
+  rm -f "$f"
+  return "$rc"
+}
+post_step qnap-config patch_qnap_config
+post_step addqnap python3 addqnap.py
 
 # Post-deploy GroupShare / NamespaceShare verification (read-only).
-bash cgu/groupshare/scripts/check.sh env.ini
+post_step groupshare-check bash cgu/groupshare/scripts/check.sh env.ini
+RC=0
 if [ "$APPLY_RC" -ne 0 ]; then
   echo "Some resources could not be applied after 15 attempts; see the kubectl errors above."
-  exit 1
+  RC=1
 fi
 if [ "$GROUPSHARE_RC" -ne 0 ]; then
   echo "GroupShare webhook is not ready (see bootstrap output above); Notebook create/update is blocked until it is."
-  exit 1
+  RC=1
 fi
+if [ "${#POST_FAILED[@]}" -gt 0 ]; then
+  echo "Steps that failed: ${POST_FAILED[*]}"
+  RC=1
+fi
+exit "$RC"
