@@ -6,8 +6,9 @@ that source's kustomization (what Argo CD does), run `kustomize build`, then
   1. without the simulation patches and sim-images.yaml, the union of all sources must equal `kustomize build example`
      (same objects, same content) -- the split into layers changes nothing;
   2. with them, only simulation addresses may be left (also inside base64 values), no NFS server/path or
-     QNAP address of the unpatched render may be left, and every simulation patch must have changed
-     something (a patch whose target does not match fails silently in kustomize).
+     QNAP address of the unpatched render may be left;
+  3. every single patch must change something in its source, and every image override must match an image in
+     at least one source (kustomize silently ignores a patch or override whose target does not match).
      A failure names the object only, never the value: the CI log is public.
 
   python3 verify.py <path to cgu-manifests clone>
@@ -111,6 +112,35 @@ def site_values(node):
         for v in node:
             yield from site_values(v)
 
+PROBE = "verify-probe"     # an image tag that no manifest uses
+
+def check_patches(repo, path, images, patches, first_sim):
+    """Add the patches one at a time: each must change the render. Returns (all of them did, final render).
+    patches[first_sim:] are the simulation patches; what they changed is printed."""
+    ok, before = True, {key(d): d for d in build(repo, path, images, [])}
+    for i, p in enumerate(patches):
+        after = {key(d): d for d in build(repo, path, images, patches[:i + 1])}
+        changed = sorted({k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}, key=str)
+        label = f"patch {i + 1}/{len(patches)} on {path} (target {p.get('target')})"
+        if not changed:
+            print(f"ERROR: {label} changed nothing"); ok = False
+        elif i >= first_sim:
+            print(f"sim {label}: " + ", ".join(f"{k[1]}/{k[3]}" for k in changed))
+        before = after
+    return ok, before
+
+def image_matches(repo, path, images, i, patches):
+    """True if override i matches an image in this source: give it a tag of its own and look for that tag."""
+    old, _, new = images[i].partition("=")
+    if new:
+        head, slash, last = new.rpartition("/")
+        spec = f"{old}={head}{slash}{last.split(':')[0]}:{PROBE}"
+    else:
+        head, slash, last = old.rpartition("/")
+        spec = f"{head}{slash}{last.split(':')[0]}:{PROBE}"
+    # the overrides before it stay (they may rename the image it matches), the later ones are left out
+    return any(PROBE in t for d in build(repo, path, images[:i] + [spec], patches) for t in strings(d))
+
 def main():
     repo = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
     sim = yaml.safe_load(open(os.path.join(HERE, "sim-patches.yaml"))) or {}
@@ -120,12 +150,20 @@ def main():
 
     plain, patched, owner = {}, {}, {}
     ok = True
+    paths = {s["path"] for app in apps for s in app["spec"]["sources"]}
+    for path in sorted(set(sim) - paths):
+        print(f"ERROR: sim-patches.yaml has patches for {path}, which no Application uses"); ok = False
+    image_seen = {}      # image override -> it matched an image in some source
     for app in apps:
         for s in app["spec"]["sources"]:
             kz = s.get("kustomize", {})
+            for i, spec in enumerate(kz.get("images") or []):
+                if not image_seen.get(spec):
+                    image_seen[spec] = image_matches(repo, s["path"], kz["images"], i, kz.get("patches") or [])
             if s["path"].startswith("argocd/"):   # sim-only additions: not part of example/,
-                for d in build(repo, s["path"], kz.get("images"), kz.get("patches", [])):  # only scanned
-                    patched[key(d)] = d
+                good, render = check_patches(repo, s["path"], kz.get("images"), kz.get("patches", []), 0)
+                ok = ok and good                  # only scanned
+                patched.update(render)
                 print(f"sim-only source {s['path']}: left out of the comparison with example/")
                 continue
             all_i = kz.get("images")
@@ -138,17 +176,12 @@ def main():
                 if k in plain:
                     print(f"DUPLICATE {k} in {owner[k]} and {app['metadata']['name']}"); ok = False
                 plain[k] = d; owner[k] = app["metadata"]["name"]
-            if sim_p:
-                after = {key(d): d for d in build(repo, s["path"], all_i, all_p)}
-                before = {key(d): d for d in build(repo, s["path"], all_i, base_p)}
-                changed = [k for k in after if after[k] != before.get(k)] + [k for k in before if k not in after]
-                print(f"sim patches on {s['path']}: {len(sim_p)} patch(es), {len(changed)} object(s) changed: "
-                      + ", ".join(f"{k[1]}/{k[3]}" for k in changed))
-                if len(changed) == 0:
-                    print("  ERROR: simulation patches changed nothing"); ok = False
-                patched.update(after)
-            else:
-                patched.update({key(d): d for d in build(repo, s["path"], all_i, base_p)})
+            good, render = check_patches(repo, s["path"], all_i, all_p, len(base_p))   # gen.py: simulation patches last
+            ok = ok and good
+            patched.update(render)
+    for spec, seen in image_seen.items():
+        if not seen:
+            print(f"ERROR: image override {spec} matches no image in any source"); ok = False
 
     ex = subprocess.run(["kustomize", "build", os.path.join(repo, "example")], capture_output=True, text=True)
     example = {key(d): d for d in yaml.safe_load_all(ex.stdout) if d}
