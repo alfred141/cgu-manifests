@@ -17,6 +17,8 @@ for a in "$@"; do
 done
 log() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 
+command -v jq >/dev/null || { echo "jq is required" >&2; exit 1; }
+
 # 1. only the simulation cluster
 ctx="$(kubectl config current-context)"
 server="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
@@ -54,27 +56,56 @@ kubectl apply -f "$HERE/root-app.yaml" >/dev/null
 [ "$WAIT" = 1 ] || { log "done (not waiting)"; exit 0; }
 
 # 6. wait: report each Application as it turns Healthy
-start=$(date +%s); declare -A done_at=()
-apps="cgu-sim-storage cgu-00-cert-manager cgu-01-istio cgu-02-auth cgu-03-knative cgu-04-kubeflow-common
-cgu-05-kubeflow-apps cgu-06-user-kserve cgu-07-cgu cgu-08-cgu-storage cgu-09-nvidia-device-plugin"
+# Every Application in out/ (written by gen.py: `kind:` and `metadata:` start a line, `name:` is indented by 2).
+app_names() {
+  awk 'FNR==1 {app=0; meta=0}
+       /^kind: / {app = ($2 == "Application")}
+       /^[^ ]/ {meta = ($1 == "metadata:")}
+       app && meta && /^  name: / {print $2}' "$HERE"/out/*.yaml
+}
+# Prints "ok" (Synced/Healthy), "prune <objects>" (Healthy, and OutOfSync only because of objects that were
+# removed from git: prune is off, so that never becomes Synced by itself) or "wait" (anything else).
+app_state() {
+  kubectl -n argocd get application "$1" -o json 2>/dev/null | jq -r '
+    [.status.resources[]? | select(.status == "OutOfSync")] as $out
+    | if .status.health.status != "Healthy" then "wait"
+      elif .status.sync.status == "Synced" then "ok"
+      elif .status.sync.status == "OutOfSync" and ($out | length) > 0 and ($out | all(.requiresPruning == true))
+      then "prune " + ($out | map(.kind + " " + (if (.namespace // "") == "" then "" else .namespace + "/" end) + .name) | join(", "))
+      else "wait" end' 2>/dev/null || true
+}
+apps="$(app_names)"
+[ "$(wc -w <<<"$apps")" = "$(grep -lx 'kind: Application' "$HERE"/out/*.yaml | wc -l)" ] && [ -n "$apps" ] \
+  || { echo "cannot read the Application names from $HERE/out/*.yaml; run gen.py again" >&2; exit 1; }
+start=$(date +%s); declare -A done_at=() leftover=()
 while :; do
-  all=1
+  waiting=""
   for a in $apps; do
     [ -n "${done_at[$a]:-}" ] && continue
-    st="$(kubectl -n argocd get application "$a" -o jsonpath='{.status.sync.status}/{.status.health.status}' 2>/dev/null || true)"
-    if [ "$st" = "Synced/Healthy" ]; then
-      done_at[$a]=$(( $(date +%s) - start )); log "$a Healthy (+${done_at[$a]}s)"
-    else
-      all=0
-    fi
+    st="$(app_state "$a")"
+    case "$st" in
+      ok) done_at[$a]=$(( $(date +%s) - start )); log "$a Healthy (+${done_at[$a]}s)" ;;
+      "prune "*)
+        done_at[$a]=$(( $(date +%s) - start )); leftover[$a]="${st#prune }"
+        log "$a Healthy (+${done_at[$a]}s), still OutOfSync: only objects removed from git are left" ;;
+      *) waiting="$waiting $a" ;;
+    esac
   done
-  [ "$all" = 1 ] && break
+  [ -z "$waiting" ] && break
   if [ $(( $(date +%s) - start )) -gt 3600 ]; then
-    log "still not Healthy after 60 min:"; kubectl -n argocd get applications; exit 1
+    log "still not Synced/Healthy after 60 min:$waiting"; kubectl -n argocd get applications; exit 1
   fi
   sleep 10
 done
-log "all layers Synced/Healthy in $(( $(date +%s) - start ))s"
+if [ "${#leftover[@]}" -eq 0 ]; then
+  log "all layers Synced/Healthy in $(( $(date +%s) - start ))s"
+else
+  log "all layers Healthy in $(( $(date +%s) - start ))s, but these stay OutOfSync until old objects are deleted by hand:"
+  for a in $apps; do
+    [ -n "${leftover[$a]:-}" ] && log "NOTICE: $a: waiting for pruning: ${leftover[$a]}"
+  done
+  log "NOTICE: Argo CD does not delete them (prune is off); check and delete them as in argocd/README.md section 7"
+fi
 
 # 7. the root app may still show OutOfSync from a comparison made while the last layer was changing:
 #    a hard refresh makes Argo CD compare again

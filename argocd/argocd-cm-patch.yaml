@@ -30,7 +30,7 @@ data:
     - '.spec.duration'
     - '.spec.renewBefore'
   # Health of an Application = its own health/sync. Argo CD >= 1.8 no longer assesses it by default;
-  # without this the root app's sync-waves (-2..9) would not wait for a layer to be Healthy before
+  # without this the root app's sync-waves (-2..11) would not wait for a layer to be Healthy before
   # starting the next one.
   resource.customizations.health.argoproj.io_Application: |
     hs = {}

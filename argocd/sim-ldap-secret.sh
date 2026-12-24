@@ -48,7 +48,7 @@ if [ ! -s "$FILE" ]; then
   if [ -z "$LIVE_PW" ]; then
     rm -f "$FILE"
     echo "no LDAP admin password: write the simulation's current LDAP admin password to $FILE and run again" >&2
-    echo "(argocd/README.md section 9 shows how to restore the original one from git history)" >&2
+    echo "(argocd/README.md section 9: restore the file from your private backup)" >&2
     exit 1
   fi
   printf '%s' "$LIVE_PW" > "$FILE"
