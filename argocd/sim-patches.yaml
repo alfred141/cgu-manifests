@@ -3,7 +3,7 @@
 # and that no production address is left in the render.
 #
 # Rule: keep upstream behaviour, only redirect what would reach production
-#   production QNAP NFS 120.126.23.7:/kflow_dev/shared  ->  sim NFS 192.168.123.11:/srv/nfs/shared
+#   production QNAP NFS (server and path)               ->  sim NFS 192.168.123.11:/srv/nfs/shared
 #   production QNAP API + credentials (qnap-config)     ->  192.168.123.11 with dummy credentials
 # plus the few changes a fresh simulation cluster needs to become Healthy (marked SIM-ONLY).
 

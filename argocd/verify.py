@@ -5,16 +5,20 @@ For every kustomize source in out/*.yaml: copy the repo, write the Application's
 that source's kustomization (what Argo CD does), run `kustomize build`, then
   1. without the simulation patches and sim-images.yaml, the union of all sources must equal `kustomize build example`
      (same objects, same content) -- the split into layers changes nothing;
-  2. with them, no production address may be left, and every simulation patch must have changed
+  2. with them, only simulation addresses may be left (also inside base64 values), no NFS server/path or
+     QNAP address of the unpatched render may be left, and every simulation patch must have changed
      something (a patch whose target does not match fails silently in kustomize).
+     A failure names the object only, never the value: the CI log is public.
 
   python3 verify.py <path to cgu-manifests clone>
 """
-import copy, glob, json, os, shutil, subprocess, sys, tempfile, yaml
+import base64, binascii, copy, glob, ipaddress, os, re, shutil, subprocess, sys, tempfile, yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROD = ["120.126.23.7", "120.126.23.246", "120.126.23.25", "10.100.4.40", "10.100.4.71",
-        "/kflow_dev/shared"]
+# The only IPv4 addresses a simulation render may contain. An allowlist, so no production address has
+# to be written down here: the libvirt network, loopback and "any". Keep it exact (never 10.0.0.0/8).
+ALLOWED = [ipaddress.ip_network(n) for n in ("192.168.123.0/24", "127.0.0.0/8", "0.0.0.0/32")]
+IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 
 def kfile(d):
     for n in ("kustomization.yaml", "kustomization.yml", "Kustomization"):
@@ -52,6 +56,60 @@ def build(repo, path, images, patches):
 
 def key(d):
     return (d.get("apiVersion"), d["kind"], d["metadata"].get("namespace", ""), d["metadata"]["name"])
+
+def decoded(s):
+    """s, plus its base64-decoded text if it is one."""
+    yield s
+    try:
+        yield base64.b64decode(s.strip(), validate=True).decode()
+    except (binascii.Error, ValueError):
+        pass
+
+def strings(node):
+    """Every string in an object, base64 decoded too. Skips `description` (CRD docs cite RFC sections)."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if not (k == "description" and isinstance(v, str)):
+                yield str(k)
+                yield from strings(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from strings(v)
+    elif isinstance(node, str):
+        yield from decoded(node)
+
+def foreign_ip(text):
+    """True if text contains an IPv4 address outside ALLOWED."""
+    for m in IPV4.findall(text):
+        try:
+            ip = ipaddress.ip_address(m)
+        except ValueError:       # not an address, e.g. 999.1.1.1
+            continue
+        if not any(ip in n for n in ALLOWED):
+            return True
+    return False
+
+def site_values(node):
+    """Values that differ per site: `nfs:` volumes (also in YAML inside a ConfigMap), NFS_SERVER / NFS_PATH."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k == "nfs" and isinstance(v, dict):
+                yield from (v[f] for f in ("server", "path") if isinstance(v.get(f), str))
+            elif k in ("NFS_SERVER", "NFS_PATH") and isinstance(v, str):
+                yield v
+            elif isinstance(v, str) and "nfs:" in v:
+                try:
+                    for d in yaml.safe_load_all(v):
+                        yield from site_values(d)
+                except yaml.YAMLError:
+                    pass
+            else:
+                yield from site_values(v)
+        if node.get("kind") == "ConfigMap" and node["metadata"]["name"] == "qnap-config":
+            yield from decoded((node.get("data") or {}).get("ip", ""))
+    elif isinstance(node, list):
+        for v in node:
+            yield from site_values(v)
 
 def main():
     repo = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -112,16 +170,16 @@ def main():
     if missing or extra or differ:
         ok = False
 
-    text = json.dumps(list(patched.values()))
-    left = [p for p in PROD if p in text]
-    print(f"\nproduction addresses left after simulation patches: {left or 'none'}")
+    prod = {v for d in plain.values() for v in site_values(d) if v.strip("/ ")}
+    if not prod:                 # nothing to look for = the check would pass without checking anything
+        print("ERROR: no NFS server/path found in the unpatched render"); ok = False
+    left = sorted(k for k, d in patched.items()
+                  if any(foreign_ip(t) or any(v in t for v in prod) for t in strings(d)))
+    print(f"\nobjects with a production address left after simulation patches: {len(left) or 'none'}")
+    for k in left:
+        print(f"  {k}")
     if left:
         ok = False
-        for d in patched.values():
-            s = json.dumps(d)
-            for p in left:
-                if p in s:
-                    print(f"  {p} in {key(d)}")
     print("\nRESULT:", "OK" if ok else "FAILED")
     sys.exit(0 if ok else 1)
 

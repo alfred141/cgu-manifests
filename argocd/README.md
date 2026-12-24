@@ -147,7 +147,7 @@ cgu-manifests/
 | **`bootstrap/groupshare-ca/`** | `cgu-08` 的 PreSync hook Job，取代手動的 `bootstrap.sh secrets`，在叢集內產生 groupshare webhook 的 CA Secret。 |
 | **`sim-ldap-secret.sh`** | 建立 LDAP 管理員密碼的 Secret `ldap-admin`（`default`：`LDAP_ADMIN_PASSWORD`、`LDAP_CONFIG_ADMIN_PASSWORD`；`auth`：`LDAP_ADMIN_PASSWORD`），openldap、openldap-ltb-passwd 和 Dex 都讀它。密碼存在 `.sim-ldap-admin-password`（不進 git、mode 600）；檔案不存在時，第一次執行會從叢集現有的 Secret `ldap-admin` 或舊的 `openldap` 讀出來寫入，所以沿用原本的密碼，既有 LDAP 資料不受影響。檔案結尾的換行會被忽略；密碼和叢集上現有的 Secret 不同、或含 `"`、`\`、控制字元時會停止。`cgu-02-auth` 已同步到不含舊 Secret `openldap`、`openldap-ltb-passwd` 的版本時，才拿掉它們的 Argo CD 追蹤標籤（不刪除）。 |
 | **`sim-nfs.sh`** | 在 k8s-master 架 NFS server（`192.168.123.11:/srv/nfs/shared`，含 `_namespaces/`），代替正式的 QNAP。 |
-| **`host-egress-guard.sh`** | 用 root 在 VM 所在的主機執行。以 nftables 擋住 VM 連往正式網段 120.126.23.0/24 和 10.100.0.0/16，並安裝成開機自動啟用的 systemd 服務。這是最後一道防線：萬一 patch 漏了，或閉源映像內部寫死了正式位址，也連不出去。 |
+| **`host-egress-guard.sh`** | 用 root 在 VM 所在的主機執行。以 nftables 擋住 VM 連往正式網段，並安裝成開機自動啟用的 systemd 服務。這是最後一道防線：萬一 patch 漏了，或閉源映像內部寫死了正式位址，也連不出去。<br>要擋的網段寫在 `argocd/.egress-block`（一行一個 CIDR，不進 git）。沒有這個檔案或內容不正確時，腳本直接停止，不更動防火牆。 |
 | **`.gitignore`** | 排除測試帳號密碼檔 `.sim-user-password`、LDAP 管理員密碼檔 `.sim-ldap-admin-password` 和 Python 快取。 |
 
 ---
@@ -188,9 +188,9 @@ push 之後 `cgu-root` 會自動套用新的 `out/`，各層 Application 再自�
 | 物件 | Git 裡的值 | 模擬環境 |
 |---|---|---|
 | `kubeflow/qnap-config` | 正式 QNAP IP 和帳密（base64） | 192.168.123.11、假帳密 |
-| `ldap/backend-deployment` 的 volume `groupshare-storage` | NFS 120.126.23.7:/kflow_dev/shared（讀寫） | 192.168.123.11:/srv/nfs/shared |
-| `kf-storage/groupshare-nfs-defaults`、`namespace-share-nfs-defaults` | 120.126.23.7:/kflow_dev/shared(/_namespaces) | 模擬 NFS |
-| `kubeflow/jupyter-web-app-config` 的 `sample_pv.yaml`，並掛載蓋過映像內建的同名檔 | NFS 120.126.23.246 | 模擬 NFS |
+| `ldap/backend-deployment` 的 volume `groupshare-storage` | 正式 QNAP 的 NFS（讀寫） | 192.168.123.11:/srv/nfs/shared |
+| `kf-storage/groupshare-nfs-defaults`、`namespace-share-nfs-defaults` | 正式 QNAP 的 NFS（後者加 `/_namespaces`） | 模擬 NFS |
+| `kubeflow/jupyter-web-app-config` 的 `sample_pv.yaml`，並掛載蓋過映像內建的同名檔 | 另一台正式 NFS | 模擬 NFS |
 
 模擬環境另外做的調整：
 - pod-killer Service 從 LoadBalancer 改成 ClusterIP。
@@ -212,7 +212,7 @@ repo 有用到但沒有定義的 namespace `cgu` 和 `kf-storage`，由 Applicat
 ## 7. 部署（一個指令）
 
 前提：叢集已裝好 Argo CD，kubectl 指向模擬叢集。主機防火牆要先用 root 做一次：
-`sudo bash argocd/host-egress-guard.sh`
+`sudo bash argocd/host-egress-guard.sh`（先建立 `argocd/.egress-block`，一行一個要擋的 CIDR）
 
 ```
 bash argocd/install.sh
