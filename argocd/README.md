@@ -141,7 +141,7 @@ cgu-manifests/
 | **`set-sim-image.py`** | 更新 `sim-images.yaml` 的小工具，workflow 用它寫入新 tag，也可以手動用來回滾。 |
 | **`sim-patches.yaml`** | **取代 env.ini**。以元件目錄分組，把指向正式環境的值換成模擬值，見第 6 節；另外做幾個模擬環境才需要的調整。 |
 | **`verify.py`** | 離線驗證，不需要連叢集。它照 Argo CD 的方式，把 image 和 patch 寫進每個來源的 kustomization 後 build，然後檢查三件事：<br>① 不含模擬 patch 時，10 層合起來和 `kustomize build example` 完全相同（583 個物件）<br>② 每個模擬 patch 都真的改到物件；kustomize 遇到對不上的 patch 不會報錯<br>③ 最終輸出沒有任何正式環境位址<br>需要 kustomize v5.4.2，和 Argo CD 2.12 內建的版本相同。 |
-| **`argocd-cm-patch.yaml`** | **取代 `preserve_live_state.py`**。Argo CD 的全域忽略規則，列出由叢集自己管理、不算差異的欄位：<br>• webhook 和 CRD 的 caBundle（cert-manager 注入）<br>• aggregated ClusterRole 的 rules<br>• cert-manager 改寫的時間格式（`9600h` → `9600h0m0s`）<br>• K8s 1.26 自動補在 StatefulSet `volumeClaimTemplates` 的 `apiVersion/kind`<br>少了它，Argo CD 會一直顯示 OutOfSync。 |
+| **`argocd-cm-patch.yaml`** | **取代 `preserve_live_state.py`**。Argo CD 的全域忽略規則，列出由叢集自己管理、不算差異的欄位：<br>• webhook 和 CRD 的 caBundle（cert-manager 注入）<br>• aggregated ClusterRole 的 rules（`ignoreAggregatedRoles` 只藏差異；另一條 ClusterRole 規則讓同步不會把 rules 清空）<br>• cert-manager 改寫的時間格式（`9600h` → `9600h0m0s`）<br>• K8s 1.26 自動補在 StatefulSet `volumeClaimTemplates` 的 `apiVersion/kind`<br>少了它，Argo CD 會一直顯示 OutOfSync。 |
 | **`install.sh`** | 一個指令部署：檢查叢集、模擬 NFS、套用 argocd-cm、建立 LDAP 管理員密碼 Secret（`sim-ldap-secret.sh`）、建立 root Application，等待各層 Healthy，最後執行 `sim-seed.sh`。見第 7 節。 |
 | **`sim-seed.sh`** | 建立測試資料：LDAP 帳號 `user` 和 `ou=Groups`。密碼存在 `.sim-user-password`（第一次執行時產生，不進 git）；LDAP 管理員密碼從 pod 讀取。見第 9 節。 |
 | **`bootstrap/groupshare-ca/`** | `cgu-08` 的 PreSync hook Job，取代手動的 `bootstrap.sh secrets`，在叢集內產生 groupshare webhook 的 CA Secret。 |

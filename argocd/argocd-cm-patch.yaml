@@ -4,6 +4,11 @@ data:
   # aggregated ClusterRoles (kubeflow-edit/view/admin...) get their rules filled in by the controller
   resource.compareoptions: |
     ignoreAggregatedRoles: true
+  # ignoreAggregatedRoles only hides the drift: with ServerSideApply a sync still applies the
+  # `rules: []` from git and empties the role until the controller refills it. Keep live rules.
+  resource.customizations.ignoreDifferences.rbac.authorization.k8s.io_ClusterRole: |
+    jqPathExpressions:
+    - 'select(.aggregationRule != null) | .rules'
   # caBundle is injected by cert-manager / the webhooks themselves
   resource.customizations.ignoreDifferences.admissionregistration.k8s.io_MutatingWebhookConfiguration: |
     jqPathExpressions:

@@ -106,6 +106,7 @@ LAYERS = [
         "common/istio-1-17/cluster-local-gateway/base",
     ], {"ignoreDifferences": [
         {"group": "admissionregistration.k8s.io", "kind": "ValidatingWebhookConfiguration",
+         "name": "istio-validator-istio-system",
          "jqPathExpressions": [".webhooks[]?.failurePolicy"]},
     ]}),
     (2, "auth", [
@@ -189,8 +190,10 @@ def application(wave, name, sources, extra, dest_ns=None):
             "destination": {"server": DEST_SERVER, "namespace": dest_ns},
             "sources": sources,
             # Auto-sync (CD): every commit on REVISION is applied. prune/selfHeal stay off: objects
-            # removed from git and hand edits on the cluster are only reported as OutOfSync, never
-            # deleted or reverted. No resources-finalizer: deleting an Application leaves its resources.
+            # removed from git are never deleted, and hand edits are not reverted right away; but the
+            # next commit re-syncs every OutOfSync layer and resets hand-edited fields that git sets
+            # (unless ignoreDifferences covers them). No resources-finalizer: deleting an Application
+            # leaves its resources.
             "syncPolicy": {
                 "automated": {"prune": False, "selfHeal": False},
                 "syncOptions": ["ServerSideApply=true", "SkipDryRunOnMissingResource=true",
