@@ -7,7 +7,7 @@
 - Argo CD 版本：v2.12.13，是官方支援 K8s 1.26 的最後一版
 - 測試叢集：K8s 1.26.15，3 台 VM，詳見「測試環境」
 - Application 讀取的部署來源：`https://github.com/alfred141/cgu-manifests.git`，分支 `argocd-10-layers`，
-  設定在 `gen.py` 的 `REPO` / `REVISION`
+  設定在 `clusters/sim.yaml` 的 `repo` / `revision`
 - **CI/CD**：push 到 `argocd-10-layers` 後由 GitHub Actions 檢查、建置映像檔，Argo CD 自動部署，見第 11 節
 - **一個指令安裝**：`bash argocd/install.sh`，從空叢集約 7 分鐘全部 Healthy，最後自動建好測試登入帳號，見第 7 節；
   主機上的映像檔快取和 `sim-up.sh` 見第 10 節，還能再加速的地方見第 12 節
@@ -133,7 +133,8 @@ cgu-manifests/
 
 | 檔案 | 說明 |
 |---|---|
-| **`gen.py`** | 產生器。把 10 層寫成 Python 清單，每層產生一個 Application YAML。每個 Application 的設定：<br>• 讀 `REPO` / `REVISION`<br>• 自動同步（不 prune、不 selfHeal，見第 5 節）<br>• `ServerSideApply`：kserve 的 CRD 超過 262 KB，client-side apply 放不下<br>• `SkipDryRunOnMissingResource`、`CreateNamespace`、重試 10 次<br>• 帶上 `example/` 原本的 image 改名、`sim-images.yaml` 的 CI 映像檔，以及 `sim-patches.yaml` 的模擬值<br>NVIDIA plugin 的 MPS 設定直接讀 repo 根目錄的 `mps.config` / `nomps.config`。 |
+| **`gen.py`** | 產生器。把 10 層寫成 Python 清單，每層產生一個 Application YAML。`python3 gen.py` 產生模擬叢集（`--cluster sim`，預設）；`--cluster NAME` 讀 `clusters/NAME.yaml`。每個 Application 的設定：<br>• 讀叢集檔的 `repo` / `revision`<br>• 自動同步（不 prune、不 selfHeal，見第 5 節）<br>• `ServerSideApply`：kserve 的 CRD 超過 262 KB，client-side apply 放不下<br>• `SkipDryRunOnMissingResource`、`CreateNamespace`、重試 10 次<br>• 帶上 `example/` 原本的 image 改名、`sim-images.yaml` 的 CI 映像檔，以及 `sim-patches.yaml` 的模擬值<br>NVIDIA plugin 的 MPS 設定直接讀 repo 根目錄的 `mps.config` / `nomps.config`。 |
+| **`clusters/sim.yaml`** | 叢集之間會不同的值：repo、分支、AppProject 名稱、輸出位置、patch 與映像檔覆寫檔，以及儲存設定（`storage.*` 對應 env.ini 的 `QNAP_IP`、`QNAP_MOUNT`、`QNAP_SHARED_NAMESPACE`、`QNAP_NFS_DEPLOYMENT`）。`storage.deployProvisioner: true` 只有模擬叢集用：第 -1 層自己裝 NFS provisioner。正式叢集的檔案還沒建立（要先決定正式環境的位址能不能放進公開 repo）。 |
 | **`out/`** | `gen.py` 的輸出：1 個 AppProject `cgu-sim` 和 11 個 Application，由 `cgu-root` 從 git 同步到叢集。**不要直接改**，要改 `gen.py`、`sim-patches.yaml` 或 `sim-images.yaml`。 |
 | **`root-app.yaml`** | `gen.py` 的輸出：App of apps `cgu-root`，把 `out/` 同步到叢集。只需要 `kubectl apply` 一次。 |
 | **`sim-images.yaml`** | 模擬環境專用的映像檔覆寫，由 `images.yml` workflow 自動維護（格式：`原本的名稱=ghcr.io/...:tag`）。正式環境的 YAML 不受影響；`verify.py` 比對 `example/` 時會排除這些。 |

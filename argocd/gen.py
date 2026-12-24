@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Generate the Argo CD objects that deploy alfred141/cgu-manifests into the simulation cluster.
+"""Generate the Argo CD objects that deploy alfred141/cgu-manifests into one cluster.
 
 Argo CD reads the GitHub repo directly and read-only; nothing here is pushed anywhere.
 Everything the simulation needs on top of the repo (NFS target, storage, PVC protection, images
 built by CI) is carried by the Application itself (spec.sources[].kustomize.patches / .images).
 
-  python3 gen.py                   -> writes out/*.yaml and root-app.yaml
+  python3 gen.py                   -> writes out/*.yaml and root-app.yaml (cluster "sim")
+  python3 gen.py --cluster NAME    -> reads clusters/NAME.yaml, writes its outDir/ and rootApp
   kubectl apply -f root-app.yaml   -> once: the root Application then syncs out/ from git
                                       (AppProject + the layer Applications, all auto-synced)
 
@@ -14,19 +15,39 @@ CI (.github/workflows/ci.yml) fails when out/ or root-app.yaml differ from what 
 The layers mirror example/kustomization.yaml one-to-one (verify.py checks that the union of all
 sources renders the same objects as `kustomize build example`, apart from the simulation patches).
 """
-import os, yaml
+import argparse, os, yaml
 
-REPO = "https://github.com/alfred141/cgu-manifests.git"
-REVISION = "argocd-10-layers"               # every push to this branch is deployed (CD)
-PROJECT = "cgu-sim"
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "out")
 
-# Simulation stand-ins for production storage. The NFS export lives on k8s-master (sim-nfs.sh).
-SIM_NFS_SERVER = "192.168.123.11"
-SIM_NFS_PATH = "/srv/nfs/shared"             # production: QNAP 120.126.23.7:/kflow_dev/shared
-SIM_SHARED_NAMESPACE = "kf-storage"          # = QNAP_SHARED_NAMESPACE in env.ini
-SIM_NFS_DEPLOYMENT = "nfs-subdir-external-provisioner"  # = QNAP_NFS_DEPLOYMENT in env.ini
+# Per-cluster values (clusters/<name>.yaml); set by load_cluster() before anything is generated.
+CLUSTER_KEYS = ["name", "repo", "revision", "project", "projectDescription", "destinationServer",
+                "outDir", "rootApp", "patches", "images", "storage"]
+STORAGE_KEYS = ["nfsServer", "nfsPath", "sharedNamespace", "provisioner", "deployProvisioner"]
+REPO = REVISION = PROJECT = PROJECT_DESCRIPTION = DEST_SERVER = OUT_DIR = OUT = ROOT_APP = None
+NFS_SERVER = NFS_PATH = SHARED_NAMESPACE = NFS_DEPLOYMENT = DEPLOY_PROVISIONER = None
+PATCHES_FILE = IMAGES_FILE = None
+
+def load_cluster(name):
+    global REPO, REVISION, PROJECT, PROJECT_DESCRIPTION, DEST_SERVER, OUT_DIR, OUT, ROOT_APP
+    global NFS_SERVER, NFS_PATH, SHARED_NAMESPACE, NFS_DEPLOYMENT, DEPLOY_PROVISIONER, PATCHES_FILE, IMAGES_FILE
+    path = os.path.join("clusters", f"{name}.yaml")
+    if not os.path.exists(os.path.join(HERE, path)):
+        have = sorted(f[:-5] for f in os.listdir(os.path.join(HERE, "clusters")) if f.endswith(".yaml"))
+        raise SystemExit(f"no {path}; clusters: {', '.join(have)}")
+    c = yaml.safe_load(read(path))
+    missing = [k for k in CLUSTER_KEYS if k not in c] + [f"storage.{k}" for k in STORAGE_KEYS if k not in c.get("storage", {})]
+    if missing:
+        raise SystemExit(f"clusters/{name}.yaml: missing {', '.join(missing)}")
+    if c["name"] != name:
+        raise SystemExit(f"clusters/{name}.yaml: name is {c['name']!r}, expected {name!r}")
+    REPO, REVISION, PROJECT = c["repo"], c["revision"], c["project"]
+    PROJECT_DESCRIPTION, DEST_SERVER = c["projectDescription"], c["destinationServer"]
+    OUT_DIR, ROOT_APP = c["outDir"], c["rootApp"]
+    OUT = os.path.join(HERE, OUT_DIR)
+    PATCHES_FILE, IMAGES_FILE = c["patches"], c["images"]
+    s = c["storage"]
+    NFS_SERVER, NFS_PATH, SHARED_NAMESPACE = s["nfsServer"], s["nfsPath"], s["sharedNamespace"]
+    NFS_DEPLOYMENT, DEPLOY_PROVISIONER = s["provisioner"], s["deployProvisioner"]
 
 # example/kustomization.yaml `images:` (global there; given to every kustomize source here)
 IMAGES = [
@@ -56,13 +77,13 @@ AUTHSERVICE_PVC = json6902("PersistentVolumeClaim", "authservice-pvc", [
     {"op": "add", "path": "/spec/storageClassName", "value": "nfs-client"},
 ])   # no namespace in the target: inside the base, patches run before its `namespace:` transformer
 
-# Simulation patches: what apply.sh does with sed from env.ini, but pointed at the sim NFS server
-# instead of the production QNAP. Filled in from the audit (see README.md, section "Production references").
-SIM_PATCHES = {}   # source path -> [patch, ...]; set below
+# Cluster patches (the cluster file's `patches`, sim: sim-patches.yaml): what apply.sh does with sed from
+# env.ini, pointed at that cluster's storage. See README.md, section "Production references".
+SIM_PATCHES = {}   # source path -> [patch, ...]; set in main()
 
-# Simulation-only image overrides written by .github/workflows/images.yml (CI-built images on GHCR).
-# Kept apart from IMAGES so verify.py can still compare the layers with `kustomize build example`.
-SIM_IMAGES = []    # set in main() from sim-images.yaml
+# Cluster image overrides (the cluster file's `images`, sim: sim-images.yaml, written by
+# .github/workflows/images.yml). Kept apart from IMAGES so verify.py can still compare with `kustomize build example`.
+SIM_IMAGES = []    # set in main()
 
 def src(path, patches=()):
     s = {"repoURL": REPO, "targetRevision": REVISION, "path": path,
@@ -153,10 +174,11 @@ def read(p):
 
 # Destination namespace = where objects without metadata.namespace go (apply.sh: kubectl's "default"),
 # and, with CreateNamespace=true, a namespace the repo uses but never defines (cgu, kf-storage).
-DEST_NS = {"user-kserve": "default", "cgu": "cgu", "cgu-storage": SIM_SHARED_NAMESPACE}
+def dest_namespaces():
+    return {"user-kserve": "default", "cgu": "cgu", "cgu-storage": SHARED_NAMESPACE}
 
 def application(wave, name, sources, extra, dest_ns=None):
-    dest_ns = dest_ns or DEST_NS.get(name, "kubeflow")
+    dest_ns = dest_ns or dest_namespaces().get(name, "kubeflow")
     app = {
         "apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
         "metadata": {"name": f"cgu-{wave:02d}-{name}", "namespace": "argocd",
@@ -164,7 +186,7 @@ def application(wave, name, sources, extra, dest_ns=None):
                      "annotations": {"argocd.argoproj.io/sync-wave": str(wave)}},
         "spec": {
             "project": PROJECT,
-            "destination": {"server": "https://kubernetes.default.svc", "namespace": dest_ns},
+            "destination": {"server": DEST_SERVER, "namespace": dest_ns},
             "sources": sources,
             # Auto-sync (CD): every commit on REVISION is applied. prune/selfHeal stay off: objects
             # removed from git and hand edits on the cluster are only reported as OutOfSync, never
@@ -188,9 +210,9 @@ def root_app():
                      "labels": {"app.kubernetes.io/part-of": "cgu-kubeflow"}},
         "spec": {
             "project": "default",
-            "source": {"repoURL": REPO, "targetRevision": REVISION, "path": "argocd/out",
+            "source": {"repoURL": REPO, "targetRevision": REVISION, "path": f"argocd/{OUT_DIR}",
                        "directory": {"include": "*.yaml"}},
-            "destination": {"server": "https://kubernetes.default.svc", "namespace": "argocd"},
+            "destination": {"server": DEST_SERVER, "namespace": "argocd"},
             # prune off: removing a file from out/ does not delete that Application.
             "syncPolicy": {"automated": {"prune": False, "selfHeal": True}},
         },
@@ -198,8 +220,11 @@ def root_app():
 
 def main():
     global SIM_PATCHES, SIM_IMAGES
-    SIM_PATCHES = yaml.safe_load(read("sim-patches.yaml")) or {}
-    SIM_IMAGES = yaml.safe_load(read("sim-images.yaml")) or []
+    ap = argparse.ArgumentParser(description="write the Argo CD objects for one cluster")
+    ap.add_argument("--cluster", default="sim", help="clusters/<name>.yaml (default: sim)")
+    load_cluster(ap.parse_args().cluster)
+    SIM_PATCHES = yaml.safe_load(read(PATCHES_FILE)) or {}
+    SIM_IMAGES = yaml.safe_load(read(IMAGES_FILE)) or []
     os.makedirs(OUT, exist_ok=True)
     for f in os.listdir(OUT):
         os.remove(os.path.join(OUT, f))
@@ -210,27 +235,28 @@ def main():
         "metadata": {"name": PROJECT, "namespace": "argocd",
                      "annotations": {"argocd.argoproj.io/sync-wave": "-2"}},
         "spec": {
-            "description": "CGU Kubeflow (alfred141/cgu-manifests) on the simulation cluster",
+            "description": PROJECT_DESCRIPTION,
             "sourceRepos": [REPO, "https://nvidia.github.io/k8s-device-plugin",
                             "https://kubernetes-sigs.github.io/nfs-subdir-external-provisioner/"],
-            "destinations": [{"server": "https://kubernetes.default.svc", "namespace": "*"}],
+            "destinations": [{"server": DEST_SERVER, "namespace": "*"}],
             "clusterResourceWhitelist": [{"group": "*", "kind": "*"}],
         },
     }
     docs = [("00-project.yaml", project)]
 
-    # wave -1: simulation storage (stand-in for the QNAP nfs-subdir-external-provisioner in kf-storage)
-    sim = application(-1, "x", [], {}, dest_ns=SIM_SHARED_NAMESPACE)
-    sim["metadata"]["name"] = "cgu-sim-storage"
-    sim["spec"].pop("sources")
-    sim["spec"]["source"] = {
-        "repoURL": "https://kubernetes-sigs.github.io/nfs-subdir-external-provisioner/",
-        "chart": "nfs-subdir-external-provisioner", "targetRevision": "4.0.18",
-        "helm": {"releaseName": SIM_NFS_DEPLOYMENT, "valuesObject": {
-            "nfs": {"server": SIM_NFS_SERVER, "path": SIM_NFS_PATH},
-            "storageClass": {"name": "nfs-client", "defaultClass": True, "archiveOnDelete": False},
-        }}}
-    docs.append(("sim-storage.yaml", sim))
+    # wave -1 (sim only, storage.deployProvisioner): stand-in for the QNAP nfs-subdir-external-provisioner
+    if DEPLOY_PROVISIONER:
+        sim = application(-1, "x", [], {}, dest_ns=SHARED_NAMESPACE)
+        sim["metadata"]["name"] = "cgu-sim-storage"
+        sim["spec"].pop("sources")
+        sim["spec"]["source"] = {
+            "repoURL": "https://kubernetes-sigs.github.io/nfs-subdir-external-provisioner/",
+            "chart": "nfs-subdir-external-provisioner", "targetRevision": "4.0.18",
+            "helm": {"releaseName": NFS_DEPLOYMENT, "valuesObject": {
+                "nfs": {"server": NFS_SERVER, "path": NFS_PATH},
+                "storageClass": {"name": "nfs-client", "defaultClass": True, "archiveOnDelete": False},
+            }}}
+        docs.append(("sim-storage.yaml", sim))
 
     for wave, name, sources, extra in LAYERS:
         srcs = [src(*s) if isinstance(s, tuple) else src(s) for s in sources]
@@ -251,9 +277,9 @@ def main():
     for fname, d in docs:
         with open(os.path.join(OUT, fname), "w") as f:
             yaml.safe_dump(d, f, sort_keys=False, width=1000)
-    with open(os.path.join(HERE, "root-app.yaml"), "w") as f:
+    with open(os.path.join(HERE, ROOT_APP), "w") as f:
         yaml.safe_dump(root_app(), f, sort_keys=False, width=1000)
-    print(f"wrote {len(docs)} files to {OUT} and root-app.yaml")
+    print(f"wrote {len(docs)} files to {OUT} and {ROOT_APP}")
 
 if __name__ == "__main__":
     main()
