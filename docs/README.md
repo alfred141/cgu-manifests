@@ -13,6 +13,8 @@
 |---|---|
 | [argocd/README.md](../argocd/README.md) | Argo CD 12 層部署、模擬環境、CI/CD（GitHub Actions + Argo CD 自動同步），以及整個 repo 的目錄總覽 |
 | [env.ini.example](../env.ini.example) | `apply.sh` 用的叢集設定範本。正式值放在 GitHub Environments `cgu-25` / `cgu-4` / `cgu-6`，不進 git |
+| [傳輸逾時修正](host-config/README-transfer-timeouts.md) | 上傳、下載大檔或連線閒置時斷線的原因，以及主機 nginx 與 manifests 的修正（2026-11-26） |
+| [後端與計費 monitor 整合交接 2026-11-20](handoff-20261120.md) | 後端新映像檔、monitor 只留 v71 的部署紀錄與後續合併事項（歷史參考） |
 
 ### GroupShare 與 NamespaceShare（群組／namespace 共享 NFS 資料夾）
 
@@ -40,7 +42,7 @@
 | 文件 | 內容 |
 |---|---|
 | [部署修正交接 2026-10-12](../cgu/groupshare/docs/deploy-handoff-20261012.md) | GroupShare 整合進 `apply.sh` 的修改內容與在 .6 執行的注意事項 |
-| [移轉到 120.126.23.6 紀錄](../cgu/groupshare/docs/migration-to-23-6.md) | 從 .25 移轉到 .6 的過程與驗證結果（2026-06） |
+| [移轉到 .6 叢集的紀錄](../cgu/groupshare/docs/migration-to-23-6.md) | 從 .25 移轉到 .6 的過程與驗證結果（2026-06） |
 | [修正進度報告（二）](../cgu/groupshare/docs/workflow2.md) | `manager` 與 `manager-group` 語意修正（2026-03） |
 
 ### 其他 CGU 元件
@@ -48,6 +50,7 @@
 | 文件 | 內容 |
 |---|---|
 | [cgu/monitor](../cgu/monitor/README.md) | 節點與 Notebook 資源監控、計費（v71 exporter）：用途、部署、模擬環境的差別 |
+| [cgu/security](../cgu/security/README.md) | Profile namespace 的安全政策（Kyverno）與 Istio CNI：內容、既有叢集從 Audit 到 Enforce 的上線步驟、回復方式 |
 | [cgu/qnap-controller](../cgu/qnap-controller/README.md) | 把 `qnap-config` 複製成各使用者 namespace 的 Secret `qnap`（閉源映像） |
 | [cgu/daemonset_watcher](../cgu/daemonset_watcher/README.md) | pullimage：預先在各節點拉 Notebook 映像檔（閉源映像） |
 | [cgu/notebook-external-access-controller](../cgu/notebook-external-access-controller/README.md) | Notebook 對外存取的 controller 與 webhook（閉源映像），含 `check-runtime.sh` / `cleanup-runtime.sh` 說明 |
@@ -105,15 +108,36 @@
 
 0. 目前正式環境是在各台 master 上手動執行 `./apply.sh`（`cgu-deploy` 還不能跑，見
    [argocd/README.md 第 11.1 節](../argocd/README.md#111-github-environments正式叢集的-envinicgu-deployyml-用)）。
-   每台 master 的 `env.ini` 先加上 `LDAP_ADMIN_PASSWORD='<正式 LDAP 目前的密碼>'`（單引號），各叢集原本的 `env.ini`
-   都沒有這一行，沒加的話 `apply.sh` 會直接停止（不會改到任何東西）。
+   每台 master 依序做：
+
+   1. **先備份 `env.ini`**。舊版把 `env.ini*` 放在 git 裡，這個版本移除了：合併時 git 會刪掉它們；本機改過的話，git 會拒絕合併。
+
+      ```bash
+      mkdir -p ~/cgu-env-backup && chmod 700 ~/cgu-env-backup && cp env.ini* ~/cgu-env-backup/
+      chmod 600 ~/cgu-env-backup/*
+      cmp env.ini ~/cgu-env-backup/env.ini && echo 備份完成
+      ```
+   2. **讓工作目錄可以合併**。`git status --short` 看本機改了什麼。`env.ini` 確認備份後用 `git checkout -- env.ini` 還原
+      （改過的 `env.ini.<叢集>` 也一樣）。舊的 `apply.sh` 還會改寫 groupshare、namespace_share、ldap-backend 等 YAML 裡的 NFS 設定；
+      先用 `git diff` 確認只有這些值，再還原，下次執行 `apply.sh` 會依 `env.ini` 重新寫入。其他修改不要還原，先問改的人。
+   3. **合併**，然後放回設定：`cp ~/cgu-env-backup/env.ini env.ini && chmod 600 env.ini`（現在被 `.gitignore` 排除，不會再進 git）。
+   4. **在 `env.ini` 補上這些值**：
+
+      | 名稱 | 值 |
+      |---|---|
+      | `LDAP_ADMIN_PASSWORD` | `'<正式 LDAP 目前的密碼>'`（單引號）。原本的 `env.ini` 都沒有這一行，沒加的話 `apply.sh` 會直接停止，不會改到任何東西 |
+      | `JWA_GPU_AFFINITY` | 該叢集建立 Notebook 時可選的 GPU。值在 commit `81559a2b` 的 `env.ini.4`、`env.ini.6`、`env.ini.25`，例如 .4 用 `git grep -h '^JWA_GPU_AFFINITY=' 81559a2b -- env.ini.4` 取出那一行（不要列出整個檔案，裡面有密碼）。更早的版本（例如 `b2ac315`）沒有這個鍵；沒設定會用 repo 的預設清單，可能和該叢集的 GPU 不符 |
+      | `SECURITY_POLICY_ACTION` | 還沒有套用安全政策的叢集（`kubectl get clusterpolicy` 沒有 `kubeflow-profile-baseline` 等政策），第一次**一定要設 `Audit`**（只記錄）。沒設定就是 `Enforce`，不符合政策的新 Pod 會立刻被擋下 |
 1. 在每個 GitHub Environment 新增 Secret `LDAP_ADMIN_PASSWORD`，值是**正式 LDAP 目前的密碼**。填錯不會改到 LDAP 本身，
    但 Dex 登入、ltb 會失敗，新的 PVC 初始化出來的 replica 也無法和其他台複寫。所以 `apply.sh` 會先和叢集上的
    `ldap-admin`（或舊的 `openldap`）比對，不同就停止；只有在 LDAP 本身已改密碼（處理步驟 1、2）後才設定
    `LDAP_ADMIN_PASSWORD_ROTATE=1` 執行。
 2. 合併後執行 `apply.sh`（手動，或 11.1 的步驟 0、3 完成後用 `cgu-deploy` 的 `apply` 模式）：`apply.sh` 先寫 Secret 再套用，openldap 會逐台重啟（資料保留），
-   ltb 和 Dex 也會重啟。舊的 Secret `openldap`、`openldap-ltb-passwd` 不會被刪除（沒有 prune），確認沒人使用後再手動刪。
+   ltb 和 Dex 也會重啟。這次也會**安裝 Kyverno**（叢集沒有時，需要 `helm`）、套用 `cgu/security` 的政策，並**啟用 Istio CNI**。舊的 Secret `openldap`、`openldap-ltb-passwd` 不會被刪除（沒有 prune），確認沒人使用後再手動刪。
 3. Secret 不存在時，pod 會停在 CreateContainerConfigError，不會用錯的密碼初始化。
+4. 第一次用 `Audit` 的叢集，照 [cgu/security/README.md](../cgu/security/README.md#rolling-out-on-an-existing-cluster) 繼續：
+   重啟有 sidecar 的工作負載（Istio CNI 只對之後建立的 Pod 生效），看過 PolicyReport 並處理違規後，
+   再把 `SECURITY_POLICY_ACTION` 改成 `Enforce`，重新執行 `apply.sh`。
 
 **切換順序（模擬環境）**：Argo CD 從遠端分支同步，所以**推送前**先在主機執行 `bash argocd/sim-ldap-secret.sh`
 （從現有的 `default/openldap` 建立 `ldap-admin`，並存成 `argocd/.sim-ldap-admin-password`），推送並等 `cgu-02-auth`

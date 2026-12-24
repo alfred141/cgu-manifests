@@ -22,7 +22,7 @@ CGU 的 Kubeflow 部署設定。以 [Kubeflow Manifests](https://github.com/kube
 
 | 環境 | 方式 |
 |---|---|
-| 正式叢集（.25 / .4 / .6） | 在 master 上準備 `env.ini`（範本：`env.ini.example`）後執行 `./apply.sh`。⚠ 會重建 `istio-ingressgateway`，全體使用者會短暫斷線 |
+| 正式叢集（.25 / .4 / .6） | 在 master 上準備 `env.ini`（範本：`env.ini.example`）後執行 `./apply.sh`。⚠ 有變動的元件會重啟；`istio-ingressgateway` 的 Service 只有在類型不是 ClusterIP 時才會刪除重建，那時全體使用者會短暫斷線。第一次部署這個版本前，先看 [docs/README.md 的切換順序](docs/README.md#待處理事項) |
 | 模擬環境 | Argo CD 自動同步 `argocd-10-layers` 分支，見 [argocd/README.md](argocd/README.md) |
 
 - 正式叢集的 `env.ini` **不進 git**，值放在 GitHub Environments `cgu-25`、`cgu-4`、`cgu-6`

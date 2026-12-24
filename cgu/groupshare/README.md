@@ -91,7 +91,7 @@ kubectl apply -k cgu/groupshare && kubectl apply -k cgu/namespace_share
 bash cgu/groupshare/scripts/check.sh env.ini
 ```
 
-不要只為 GroupShare 執行整個 `apply.sh`：它會刪除並重建 `istio-ingressgateway`，造成全體使用者短暫斷線。
+不要只為 GroupShare 執行整個 `apply.sh`：它會套用所有元件，有變動的都會重啟；`istio-ingressgateway` 的 Service 類型不是 ClusterIP 時還會刪除重建，造成全體使用者短暫斷線。
 
 ## 群組變更與既有 Notebook
 

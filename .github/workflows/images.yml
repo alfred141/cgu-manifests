@@ -5,6 +5,8 @@
 # 只有程式碼包在映像檔裡的才需要建置：
 #   groupshare-webhook   cgu/groupshare/webhook 的 Dockerfile 與 requirements（程式碼由 ConfigMap 掛載）
 # groupshare / namespace-share controller 和 monitor v71 的程式碼也是 ConfigMap 掛載，改 code 直接 push 即可，不需重建映像檔。
+# 但 monitor v71 的 ConfigMap 名稱固定（沒有雜湊尾碼），同步後 Pod 不會自己換，要手動執行
+# kubectl -n cgu rollout restart deploy/node-resource-monitor-v71。
 # monitor v71 的映像檔（只有套件）是手動建置的，見 cgu/monitor/v71/README.md。
 name: images
 

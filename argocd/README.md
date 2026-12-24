@@ -156,7 +156,7 @@ cgu-manifests/
 | **`sim-images.yaml`** | 模擬環境專用的映像檔覆寫，由 `images.yml` workflow 自動維護（格式：`原本的名稱=ghcr.io/...:tag`）。正式環境的 YAML 不受影響；`verify.py` 比對 `example/` 時會排除這些。 |
 | **`set-sim-image.py`** | 更新 `sim-images.yaml` 的小工具，workflow 用它寫入新 tag，也可以手動用來回滾。 |
 | **`sim-patches.yaml`** | **取代 env.ini**。以元件目錄分組，把指向正式環境的值換成模擬值，見第 6 節；另外做幾個模擬環境才需要的調整。 |
-| **`verify.py`** | 離線驗證，不需要連叢集。它照 Argo CD 的方式，把 image 和 patch 寫進每個來源的 kustomization 後 build，然後檢查三件事：<br>① 不含模擬 patch 時，所有層合起來和 `kustomize build example` 完全相同（600 個物件；兩個 helm chart 不在比對範圍）<br>② 每個模擬 patch 都真的改到物件；kustomize 遇到對不上的 patch 不會報錯<br>③ 最終輸出沒有任何正式環境位址<br>需要 kustomize v5.4.2，和 Argo CD 2.12 內建的版本相同。 |
+| **`verify.py`** | 離線驗證，不需要連叢集。它照 Argo CD 的方式，把 image 和 patch 寫進每個來源的 kustomization 後 build，然後檢查三件事：<br>① 不含模擬 patch 時，所有層合起來和 `kustomize build example` 完全相同（600 個物件；兩個 helm chart 不在比對範圍）<br>② 逐一檢查每個 patch 都真的改到物件、每個映像檔覆寫都對得到映像檔；kustomize 遇到對不上的不會報錯<br>③ 最終輸出沒有任何正式環境位址<br>需要 kustomize v5.4.2，和 Argo CD 2.12 內建的版本相同。 |
 | **`argocd-cm-patch.yaml`** | **取代 `preserve_live_state.py`**。Argo CD 的全域忽略規則，列出由叢集自己管理、不算差異的欄位：<br>• webhook 和 CRD 的 caBundle（cert-manager 注入）<br>• aggregated ClusterRole 的 rules（`ignoreAggregatedRoles` 只藏差異；另一條 ClusterRole 規則讓同步不會把 rules 清空）<br>• cert-manager 改寫的時間格式（`9600h` → `9600h0m0s`）<br>• K8s 1.26 自動補在 StatefulSet `volumeClaimTemplates` 的 `apiVersion/kind`<br>少了它，Argo CD 會一直顯示 OutOfSync。 |
 | **`install.sh`** | 一個指令部署：檢查叢集、模擬 NFS、套用 argocd-cm、建立 LDAP 管理員密碼 Secret（`sim-ldap-secret.sh`）、建立 root Application，等待各層 Healthy，最後執行 `sim-seed.sh`。見第 7 節。 |
 | **`sim-seed.sh`** | 建立測試資料：LDAP 帳號 `user` 和 `ou=Groups`。密碼存在 `.sim-user-password`（第一次執行時產生，不進 git）；LDAP 管理員密碼從 pod 讀取。見第 9 節。 |
@@ -191,7 +191,8 @@ push 之後 `cgu-root` 會自動套用新的 `out/`，各層 Application 再自�
 
 - **所有 Application 都是自動同步**（`automated`），Argo CD 約每 3 分鐘檢查一次 `argocd-10-layers`，
   有新的 commit 就套用。
-- **`prune: false`**：從 git 移除的物件不會被刪除，只會顯示 OutOfSync，要在 UI 手動 prune。
+- **`prune: false`**：從 git 移除的物件不會被刪除，只會顯示 OutOfSync，要在 UI 手動 prune，
+  或照第 7 節「既有模擬叢集升級」用 `kubectl` 刪除。
 - **`selfHeal: false`**：在叢集上手動改的東西不會被蓋回去（下一個 commit 同步時才會）。
   `cgu-root` 例外，設為 `selfHeal: true`，Application 本身的設定一律以 git 為準。
 - **沒有 resources-finalizer**：刪除 Application 不會刪除它部署的東西。
@@ -243,7 +244,8 @@ bash argocd/install.sh
 4. **Argo CD 設定**：套用 `argocd-cm-patch.yaml`，內容是忽略規則和 Application 健康檢查。
    接著執行 `sim-ldap-secret.sh`，建立 LDAP 管理員密碼的 Secret `ldap-admin`（`cgu-02-auth` 需要它）。
 5. **root Application**：`kubectl apply -f root-app.yaml`，接下來都由 Argo CD 自動完成。
-6. **等待並回報**：每一層 Healthy 時印出經過的秒數；超過 60 分鐘還沒完成就列出狀態並失敗。
+6. **等待並回報**：等 `out/` 裡的每個 Application 都 Synced / Healthy，各印出經過的秒數；超過 60 分鐘還沒完成就列出狀態並失敗。
+   已經 Healthy、只因為「git 已移除、等待手動清除的物件」而 OutOfSync 的層不會一直等，最後會用 `NOTICE` 列出這些物件。
 7. **重新比對 root app**：對 `cgu-root` 做一次 hard refresh，消除剛裝完時短暫的 OutOfSync。
 8. **測試資料**：執行 `sim-seed.sh`，建好 LDAP 測試帳號 `user`。
 
@@ -259,6 +261,63 @@ bash argocd/install.sh
 3. **推送後再執行一次** `bash argocd/sim-ldap-secret.sh`（或 `bash argocd/install.sh`）：這時 Argo CD 已把舊 Secret
    `openldap`、`openldap-ltb-passwd` 標成 requiresPruning，腳本才拿掉它們的追蹤標籤，`cgu-02-auth` 回到 Synced。
    腳本只在這個時候拿標籤，所以在推送前執行不會讓 Argo CD 把它們當成 Missing。
+
+**既有模擬叢集升級（monitor v53 → v71，加入 Kyverno、istio-cni、安全政策）**
+
+> 這一段是比對新舊兩版的 render 並讀程式碼推導出來的，**還沒有在叢集上實測**。升級時請確認實際狀況和這裡寫的相同。
+
+prune 是關的，所以新版 git 不再包含的 6 個物件會留在叢集上，`cgu-05-kubeflow-apps` 和 `cgu-07-cgu` 會停在 OutOfSync
+（`install.sh` 會印出 `NOTICE` 並繼續），舊的 v53 exporter 也會和 v71 同時執行：
+
+| Application | 留下的物件 |
+|---|---|
+| `cgu-07-cgu` | `cgu` 的 Deployment `node-resource-monitor`、Service `prom-app`、ServiceAccount `prom-service-account`；ClusterRole `node-access`、ClusterRoleBinding `node-access-binding` |
+| `cgu-05-kubeflow-apps` | `kubeflow` 的 ConfigMap `volumes-web-app-viewer-spec-gm954c98h6` |
+
+1. **先檢查，不要直接刪**。kubectl 要指向模擬叢集：
+
+   ```bash
+   kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}{"\n"}'   # 要在 192.168.123.0/24
+   # Argo CD 認為要清除的物件。應該只有上表 6 個；有其他的先查清楚，不要刪
+   for a in cgu-05-kubeflow-apps cgu-07-cgu; do
+     kubectl -n argocd get application "$a" -o json \
+       | jq -r '.metadata.name as $a | .status.resources[]? | select(.requiresPruning == true) | "\($a): \(.kind) \(.namespace // "")/\(.name)"'
+   done
+   # 新版要先正常執行
+   kubectl -n cgu rollout status deploy/node-resource-monitor-v71 --timeout=300s
+   kubectl -n kubeflow rollout status deploy/volumes-web-app-deployment --timeout=300s
+   # 不能再出現 volumes-web-app-viewer-spec-gm954c98h6
+   kubectl -n kubeflow get deploy volumes-web-app-deployment -o jsonpath='{.spec.template.spec.volumes[*].configMap.name}{"\n"}'
+   # 使用 prom-service-account 的應該只有 v53 的 Pod（node-resource-monitor-…，名稱沒有 v71）
+   kubectl -n cgu get pods -o custom-columns=NAME:.metadata.name,SA:.spec.serviceAccountName
+   ```
+2. **確認無誤後才刪除**，名稱都沒有 `-v71`：
+
+   ```bash
+   kubectl -n cgu delete deploy node-resource-monitor
+   kubectl -n cgu delete svc prom-app
+   kubectl -n cgu delete sa prom-service-account
+   kubectl delete clusterrolebinding node-access-binding
+   kubectl delete clusterrole node-access
+   kubectl -n kubeflow delete configmap volumes-web-app-viewer-spec-gm954c98h6
+   ```
+
+   刪完後兩個 Application 應該回到 Synced；沒有的話在 UI 按 REFRESH。
+3. **重啟還帶著 `istio-init` 的 Pod**。Istio CNI 只對之後建立的 Pod 生效，舊的 Pod 要重建才會拿掉需要特權的 `istio-init`：
+
+   ```bash
+   kubectl -n kube-system rollout status ds/istio-cni-node --timeout=300s   # CNI 要先就緒
+   # 列出還帶著 istio-init 的 Pod
+   kubectl get pods -A -o json \
+     | jq -r '.items[] | select(any(.spec.initContainers[]?; .name == "istio-init")) | "\(.metadata.namespace)/\(.metadata.name)"'
+   # 依列出的 namespace 重啟，例如：
+   kubectl -n kubeflow rollout restart deploy
+   kubectl -n knative-serving rollout restart deploy
+   ```
+
+   Notebook 從 Kubeflow 介面停止再啟動（會中斷正在執行的工作）。最後再列一次，應該沒有任何輸出。
+
+舊的 LDAP Secret `openldap`、`openldap-ltb-passwd` 不在這 6 個裡，由 `sim-ldap-secret.sh` 處理，見上一段。
 
 **root Application 怎麼一層一層部署**
 
@@ -478,8 +537,10 @@ push 到 argocd-10-layers
 
 - **`images.yml` 只建置 `groupshare-webhook`**（Dockerfile 或 requirements 有變動時）。monitor v71 的映像檔只有套件，手動建置，
   見 [cgu/monitor/v71/README.md](../cgu/monitor/v71/README.md)。
-  groupshare / namespace-share controller、webhook 和 monitor v71 的程式碼由 kustomize 產生的 ConfigMap 掛載，
+  groupshare / namespace-share controller、webhook 的程式碼由 kustomize 產生的 ConfigMap 掛載，
   改 code 直接 push，Argo CD 同步後 Pod 就會換成新版本。
+  **monitor v71 例外**：它的 ConfigMap 名稱固定、沒有雜湊尾碼，同步後 Argo CD 顯示 Synced，但 Pod 仍執行舊程式，
+  要手動執行 `kubectl -n cgu rollout restart deploy/node-resource-monitor-v71`。
 - **回滾映像檔**：`python3 argocd/set-sim-image.py <原本的名稱>=<舊的映像檔>`，或把該行從 `sim-images.yaml`
   刪掉，改回原本的 Docker Hub 映像檔，然後 `python3 argocd/gen.py` 並 commit。
 - **第一次接上叢集**：`kubectl apply -f argocd/root-app.yaml`。之後 Argo CD 的設定都由 git 管理。
