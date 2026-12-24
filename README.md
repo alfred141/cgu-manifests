@@ -12,7 +12,7 @@ CGU 的 Kubeflow 部署設定。以 [Kubeflow Manifests](https://github.com/kube
 | `example/kustomization.yaml` | 部署入口，列出要部署的所有元件 |
 | `apps/`、`common/`、`contrib/` | Kubeflow 上游元件（部分有 CGU 修改） |
 | `cgu/` | CGU 自己開發的元件 |
-| `argocd/` | Argo CD 10 層部署設定（模擬環境）與 CI/CD 說明 |
+| `argocd/` | Argo CD 12 層部署設定（模擬環境）與 CI/CD 說明 |
 | `docs/` | 文件索引與 Kubeflow 上游文件 |
 | `.github/workflows/` | GitHub Actions：`ci.yml`、`images.yml`、`cgu-deploy.yml`，其餘為 Kubeflow 上游的測試 |
 

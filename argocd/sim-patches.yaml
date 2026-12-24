@@ -90,14 +90,21 @@ cgu/qnap-controller:
       path: /data/password
       value: c2ltLXFuYXAtcGFzc3dvcmQ=      # sim-qnap-password
 
-# SIM-ONLY: the ServiceMonitor CRD comes from kube-prometheus-stack, which is not part of this repo
+# SIM-ONLY: the ServiceMonitor and PrometheusRule CRDs come from kube-prometheus-stack, which is not part of
+# this repo. Without them the exporter still runs; it just is not scraped.
 cgu/monitor:
-- target: {group: monitoring.coreos.com, kind: ServiceMonitor, name: node-resource-monitor, namespace: cgu}
+- target: {group: monitoring.coreos.com, kind: ServiceMonitor, name: node-resource-monitor-v71, namespace: cgu}
   patch: |-
     $patch: delete
     apiVersion: monitoring.coreos.com/v1
     kind: ServiceMonitor
-    metadata: {name: node-resource-monitor, namespace: cgu}
+    metadata: {name: node-resource-monitor-v71, namespace: cgu}
+- target: {group: monitoring.coreos.com, kind: PrometheusRule}
+  patch: |-
+    $patch: delete
+    apiVersion: monitoring.coreos.com/v1
+    kind: PrometheusRule
+    metadata: {name: ignored}
 
 # SIM-ONLY: pullimage pre-pulls every notebook image (12, many multi-GB) onto every node.
 # Production .6 skips it too (env.ini.6 APPLY_SKIP_NAMESPACES=pullimage). Scale up to try it.
@@ -127,3 +134,14 @@ cgu/namespace_share:
     - op: replace
       path: /data/NFS_PATH
       value: /srv/nfs/shared/_namespaces
+
+# only NFS server the Kyverno volume policy accepts (apply.sh sed, from env.ini QNAP_IP)
+cgu/security:
+- target: {group: kyverno.io, kind: ClusterPolicy, name: kubeflow-profile-volumes}
+  patch: |-
+    - op: test
+      path: /spec/rules/1/name
+      value: nfs-only-approved-paths
+    - op: replace
+      path: /spec/rules/1/validate/foreach/0/deny/conditions/any/0/value
+      value: "192.168.123.11"

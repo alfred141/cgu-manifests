@@ -52,7 +52,7 @@ def load_cluster(name):
 # example/kustomization.yaml `images:` (global there; given to every kustomize source here)
 IMAGES = [
     "gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy",
-    "docker.io/cguaicadmin/ldap_backend:v2610121415",
+    "docker.io/cguaicadmin/ldap_backend:v2611200123",
 ]
 
 def pvc_keep(name=None):
@@ -102,6 +102,7 @@ LAYERS = [
     (1, "istio", [
         "common/istio-1-17/istio-crds/base",
         "common/istio-1-17/istio-namespace/base",
+        "common/istio-1-17/istio-cni/base",
         "common/istio-1-17/istio-install/base",
         "common/istio-1-17/cluster-local-gateway/base",
     ], {"ignoreDifferences": [
@@ -160,6 +161,9 @@ LAYERS = [
     ], {"ignoreDifferences": [
         # apply.sh writes the QNAP credentials into this ConfigMap after deploying; keep cluster values
         {"kind": "ConfigMap", "name": "qnap-config", "jsonPointers": ["/data"]},
+        # billing rates are edited from the AI_Centre_Admin web page (create-only in apply.sh)
+        {"kind": "ConfigMap", "name": "node-resource-monitor-config", "jsonPointers": ["/data"]},
+        {"kind": "ConfigMap", "name": "node-resource-monitor-config-v71", "jsonPointers": ["/data"]},
     ]}),
     (8, "cgu-storage", [
         "cgu/groupshare",
@@ -167,6 +171,7 @@ LAYERS = [
         # sim addition (not in example/): PreSync hook = `bootstrap.sh secrets` (webhook CA Secrets)
         "argocd/bootstrap/groupshare-ca",
     ], {}),
+    (11, "security", ["cgu/security"], {}),
 ]
 
 def read(p):
@@ -239,7 +244,7 @@ def main():
                      "annotations": {"argocd.argoproj.io/sync-wave": "-2"}},
         "spec": {
             "description": PROJECT_DESCRIPTION,
-            "sourceRepos": [REPO, "https://nvidia.github.io/k8s-device-plugin",
+            "sourceRepos": [REPO, "https://nvidia.github.io/k8s-device-plugin", "https://kyverno.github.io/kyverno",
                             "https://kubernetes-sigs.github.io/nfs-subdir-external-provisioner/"],
             "destinations": [{"server": DEST_SERVER, "namespace": "*"}],
             "clusterResourceWhitelist": [{"group": "*", "kind": "*"}],
@@ -263,7 +268,10 @@ def main():
 
     for wave, name, sources, extra in LAYERS:
         srcs = [src(*s) if isinstance(s, tuple) else src(s) for s in sources]
-        docs.append((f"{wave:02d}-{name}.yaml", application(wave, name, srcs, extra)))
+        app = application(wave, name, srcs, extra)
+        if name == "security":   # Kyverno fills in policy defaults; a server-side diff ignores them
+            app["metadata"]["annotations"]["argocd.argoproj.io/compare-options"] = "ServerSideDiff=true"
+        docs.append((f"{wave:02d}-{name}.yaml", app))
 
     # wave 9: NVIDIA device plugin, as apply.sh's `helm upgrade -i nvdp` (0.15.1, MPS x3)
     nvdp = application(9, "nvidia-device-plugin", [], {}, dest_ns="nvidia-device-plugin")
@@ -276,6 +284,18 @@ def main():
             "config": {"map": {"default": read("../mps.config"), "nomps": read("../nomps.config")}},
         }}}
     docs.append(("09-nvidia-device-plugin.yaml", nvdp))
+
+    # wave 10: Kyverno, as apply.sh installs it; the policies (wave 11) need its CRDs and webhook.
+    # The Application must be called "kyverno", like the Helm release: Argo CD writes its own name into the
+    # app.kubernetes.io/instance label, and Kyverno's aggregated ClusterRoles select on instance=kyverno.
+    kyv = application(10, "kyverno", [], {}, dest_ns="kyverno")
+    kyv["metadata"]["name"] = "kyverno"
+    kyv["spec"].pop("sources")
+    kyv["spec"]["source"] = {"repoURL": "https://kyverno.github.io/kyverno", "chart": "kyverno",
+        "targetRevision": "3.3.0", "helm": {"releaseName": "kyverno",
+        "valuesObject": {"admissionController": {"replicas": 2},
+                         "policyReportsCleanup": {"enabled": False}}}}   # its image bitnami/kubectl:1.30.2 is gone
+    docs.append(("10-kyverno.yaml", kyv))
 
     for fname, d in docs:
         with open(os.path.join(OUT, fname), "w") as f:

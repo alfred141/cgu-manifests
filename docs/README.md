@@ -11,7 +11,7 @@
 
 | 文件 | 內容 |
 |---|---|
-| [argocd/README.md](../argocd/README.md) | Argo CD 10 層部署、模擬環境、CI/CD（GitHub Actions + Argo CD 自動同步），以及整個 repo 的目錄總覽 |
+| [argocd/README.md](../argocd/README.md) | Argo CD 12 層部署、模擬環境、CI/CD（GitHub Actions + Argo CD 自動同步），以及整個 repo 的目錄總覽 |
 | [env.ini.example](../env.ini.example) | `apply.sh` 用的叢集設定範本。正式值放在 GitHub Environments `cgu-25` / `cgu-4` / `cgu-6`，不進 git |
 
 ### GroupShare 與 NamespaceShare（群組／namespace 共享 NFS 資料夾）
@@ -47,7 +47,7 @@
 
 | 文件 | 內容 |
 |---|---|
-| [cgu/monitor](../cgu/monitor/README.md) | 節點與 Notebook 資源監控（prom-app）：指標清單、部署、已知問題 |
+| [cgu/monitor](../cgu/monitor/README.md) | 節點與 Notebook 資源監控、計費（v71 exporter）：用途、部署、模擬環境的差別 |
 | [cgu/qnap-controller](../cgu/qnap-controller/README.md) | 把 `qnap-config` 複製成各使用者 namespace 的 Secret `qnap`（閉源映像） |
 | [cgu/daemonset_watcher](../cgu/daemonset_watcher/README.md) | pullimage：預先在各節點拉 Notebook 映像檔（閉源映像） |
 | [cgu/notebook-external-access-controller](../cgu/notebook-external-access-controller/README.md) | Notebook 對外存取的 controller 與 webhook（閉源映像），含 `check-runtime.sh` / `cleanup-runtime.sh` 說明 |
@@ -105,8 +105,8 @@
 
 0. 目前正式環境是在各台 master 上手動執行 `./apply.sh`（`cgu-deploy` 還不能跑，見
    [argocd/README.md 第 11.1 節](../argocd/README.md#111-github-environments正式叢集的-envinicgu-deployyml-用)）。
-   每台 master 的 `env.ini` 先加上 `LDAP_ADMIN_PASSWORD='<正式 LDAP 目前的密碼>'`（單引號），目前的 `env.ini`、
-   `env.ini.25/.4/.6` 都沒有這一行，沒加的話 `apply.sh` 會直接停止（不會改到任何東西）。
+   每台 master 的 `env.ini` 先加上 `LDAP_ADMIN_PASSWORD='<正式 LDAP 目前的密碼>'`（單引號），各叢集原本的 `env.ini`
+   都沒有這一行，沒加的話 `apply.sh` 會直接停止（不會改到任何東西）。
 1. 在每個 GitHub Environment 新增 Secret `LDAP_ADMIN_PASSWORD`，值是**正式 LDAP 目前的密碼**。填錯不會改到 LDAP 本身，
    但 Dex 登入、ltb 會失敗，新的 PVC 初始化出來的 replica 也無法和其他台複寫。所以 `apply.sh` 會先和叢集上的
    `ldap-admin`（或舊的 `openldap`）比對，不同就停止；只有在 LDAP 本身已改密碼（處理步驟 1、2）後才設定
@@ -123,7 +123,7 @@
 
 | 項目 | 處理方式 |
 |---|---|
-| `cgu-monitor` 基礎映像 | `cgu/monitor/Dockerfile` 改用 `python:3.12-slim`；用 podman 建置後對模擬叢集執行，指標輸出正常。push 後 `images.yml` 會自動建置到 ghcr.io 並部署到模擬環境 |
+| `cgu-monitor` 舊版 v53 | 已由 v71 取代，v53 的程式、Dockerfile 和 `images.yml` 的建置項目都移除，見 [cgu/monitor](../cgu/monitor/README.md) |
 | 文件裡寫死個人目錄 | 測試指令改成 `cd "$AI_LDAP_ADMIN/..."`（AI_LDAP_admin repo 的 clone 位置）；`migration-to-23-6.md` 是當時的紀錄，路徑保留原樣並加註說明 |
-| 用途不明的大檔 | 刪除根目錄的 `remove.yal` 和 `prom.yaml`：repo 裡沒有任何腳本或 kustomization 引用它們，`cgu/monitor/prom.yaml` 才是實際部署的版本。需要時可從 git 歷史找回 |
+| 用途不明的大檔 | 刪除根目錄的 `remove.yal` 和 `prom.yaml`：repo 裡沒有任何腳本或 kustomization 引用它們。需要時可從 git 歷史找回 |
 | 缺少說明文件 | 補上 `cgu/monitor`、`cgu/qnap-controller`、`cgu/daemonset_watcher`、`cgu/notebook-external-access-controller` 的 README |

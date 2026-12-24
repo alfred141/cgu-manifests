@@ -10,6 +10,7 @@ spec:
   sourceRepos:
   - https://github.com/alfred141/cgu-manifests.git
   - https://nvidia.github.io/k8s-device-plugin
+  - https://kyverno.github.io/kyverno
   - https://kubernetes-sigs.github.io/nfs-subdir-external-provisioner/
   destinations:
   - server: https://kubernetes.default.svc

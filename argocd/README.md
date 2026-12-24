@@ -1,15 +1,16 @@
-# Argo CD：以 10 層 Application 部署 cgu-manifests（模擬環境）
+# Argo CD：以 12 層 Application 部署 cgu-manifests（模擬環境）
 
 這個目錄是用 Argo CD 部署本 repo 的設定。`example/kustomization.yaml` 依原本的分段註解拆成
-**10 個 Application**，另外加一個模擬環境專用的 NFS 儲存。repo 裡原有的檔案一個都沒改，`apply.sh` 和
-`example/` 照常可用。
+**10 個 Application**（`cgu-00`–`cgu-08`、`cgu-11`），再加上 `apply.sh` 用 helm 安裝的 NVIDIA device plugin（`cgu-09`）和
+Kyverno（`kyverno`），共 12 層；另外有一個模擬環境專用的 NFS 儲存。`apply.sh` 和 `example/` 照常可用，但這個分支也改了
+repo 原有的檔案（例如 `apply.sh`、LDAP 和 Dex 的 overlay、`env.ini*` 移出 git），合併前請看完整 diff，不要只看 `argocd/`。
 
 - Argo CD 版本：v2.12.13，是官方支援 K8s 1.26 的最後一版
 - 測試叢集：K8s 1.26.15，3 台 VM，詳見「測試環境」
 - Application 讀取的部署來源：`https://github.com/alfred141/cgu-manifests.git`，分支 `argocd-10-layers`，
   設定在 `clusters/sim.yaml` 的 `repo` / `revision`
 - **CI/CD**：push 到 `argocd-10-layers` 後由 GitHub Actions 檢查、建置映像檔，Argo CD 自動部署，見第 11 節
-- **一個指令安裝**：`bash argocd/install.sh`，從空叢集約 7 分鐘全部 Healthy，最後自動建好測試登入帳號，見第 7 節；
+- **一個指令安裝**：`bash argocd/install.sh`，從空叢集約 7 分鐘全部 Healthy（加入 Kyverno 前的實測），最後自動建好測試登入帳號，見第 7 節；
   主機上的映像檔快取和 `sim-up.sh` 見第 10 節，還能再加速的地方見第 12 節
 
 ---
@@ -17,15 +18,15 @@
 ## 專案目錄總覽
 
 整個 repo 是 Kubeflow 官方 manifests（以 1.8 / Istio 1.17 為基礎，版本對照見 `README_orig.md`）加上 CGU 自己開發的元件。
-標示 ✅ 的表示有被 `example/kustomization.yaml` 部署，也就是會進到這 10 層。
+標示 ✅ 的表示有被 `example/kustomization.yaml` 部署，也就是會進到這些層。
 
 ```
 cgu-manifests/
-├── example/kustomization.yaml   ← 部署入口：列出要部署的所有元件（apply.sh 和這 10 層都以它為準）
+├── example/kustomization.yaml   ← 部署入口：列出要部署的所有元件（apply.sh 和這些層都以它為準）
 │
 ├── common/                      ← Kubeflow 共用基礎元件（官方）
 │   ├── cert-manager/            ✅ 憑證管理                         → cgu-00
-│   ├── istio-1-17/              ✅ Istio 1.17（crds、install、gateway）→ cgu-01、cgu-04
+│   ├── istio-1-17/              ✅ Istio 1.17（crds、cni、install、gateway）→ cgu-01、cgu-04
 │   ├── oidc-client/             ✅ oidc-authservice 登入閘道          → cgu-02
 │   ├── dex/                     ✅ Dex 登入，CGU 加了 overlays：      → cgu-02
 │   │   └── overlays/ldap, ldap-backend, ldap-server, pod-killer     （CGU 的 LDAP 帳號系統）
@@ -46,21 +47,22 @@ cgu-manifests/
 │   └── bentoml、metacontroller、networkpolicies、ray、seldon         （未部署）
 │
 ├── cgu/                         ← CGU 自己開發的元件
-│   ├── monitor/                 ✅ 節點資源監控（prom-app，含 Dockerfile 原始碼）→ cgu-07
+│   ├── monitor/                 ✅ 節點資源監控與計費（v71 exporter）→ cgu-07
 │   ├── qnap-controller/         ✅ 把 qnap-config 複製成各使用者 namespace 的 Secret → cgu-07
 │   ├── daemonset_watcher/       ✅ pullimage：預先在各節點拉映像       → cgu-07
 │   ├── notebook-external-access-controller/ ✅ Notebook 對外存取（含 webhook）→ cgu-07
 │   ├── groupshare/              ✅ 群組共享 NFS（controller、webhook、bootstrap.sh、check.sh、使用手冊）→ cgu-08
 │   ├── namespace_share/         ✅ namespace 共享 NFS                 → cgu-08
+│   ├── security/                ✅ Kyverno 安全政策（限制使用者 namespace）→ cgu-11
 │   ├── check-groupshare-namespace-share.sh    （檢查 groupshare / namespace-share 狀態）
 │   └── cleanup-groupshare-namespace-share.sh  （清除 groupshare / namespace-share）
 │
-├── argocd/                      ← 本目錄：Argo CD 10 層設定
+├── argocd/                      ← 本目錄：Argo CD 12 層設定
 │
 ├── apply.sh                     ← 原本的部署腳本（讀 env.ini，見第 2 節）
 ├── preserve_live_state.py       ← apply.sh 用：重新套用時保留叢集自己管理的欄位
 ├── qnap.sh、addqnap.py          ← 把 env.ini 的 QNAP 帳密寫進 qnap-config 和各 namespace 的 Secret
-├── env.ini、env.ini.4 / .6 / .25 ← 各正式叢集的設定，不進 git（.gitignore）；值放在 GitHub Environments cgu-25 / cgu-4 / cgu-6
+├── env.ini                      ← 該叢集的設定，不進 git（.gitignore）；各正式叢集的值放在 GitHub Environments cgu-25 / cgu-4 / cgu-6
 ├── env.ini.example              ← 設定範本
 ├── mps.config、nomps.config     ← NVIDIA device plugin 的 MPS 設定（apply.sh 與 cgu-09 共用）
 │
@@ -72,33 +74,44 @@ cgu-manifests/
 └── README_orig.md、LICENSE      ← 官方原始 README 與授權
 ```
 
-> ⚠ `env.ini*` 已移出 git，正式值改放在 GitHub Environments（Secrets：`MASTER_IP`、`QNAP_IP`、`QNAP_USERNAME`、`QNAP_PASSWORD`、`LDAP_ADMIN_PASSWORD`；Variables：`QNAP_MOUNT`、`QNAP_SHARED_NAMESPACE`、`QNAP_NFS_DEPLOYMENT`、`APPLY_SKIP_NAMESPACES`），由 `.github/workflows/cgu-deploy.yml` 產生 `env.ini`。但舊的 commit 仍看得到原本的密碼，必須到 QNAP 更換。`cgu/qnap-controller/deployment.yaml` 的 `qnap-config` 已改成空值。
+> ⚠ `env.ini*` 已移出 git，正式值改放在 GitHub Environments（Secrets：`MASTER_IP`、`QNAP_IP`、`QNAP_USERNAME`、`QNAP_PASSWORD`、`LDAP_ADMIN_PASSWORD`；Variables：`QNAP_MOUNT`、`QNAP_SHARED_NAMESPACE`、`QNAP_NFS_DEPLOYMENT`、`APPLY_SKIP_NAMESPACES`、`JWA_GPU_AFFINITY`、`SECURITY_POLICY_ACTION`），由 `.github/workflows/cgu-deploy.yml` 產生 `env.ini`。但舊的 commit 仍看得到原本的密碼，必須到 QNAP 更換。`cgu/qnap-controller/deployment.yaml` 的 `qnap-config` 已改成空值。
 > ⚠ LDAP 管理員密碼已移出目前的檔案：改由叢集上的 Secret `ldap-admin`（namespace `default` 和 `auth`）提供，正式環境由 `apply.sh` 從 `env.ini` 的 `LDAP_ADMIN_PASSWORD` 寫入，模擬環境由 `sim-ldap-secret.sh` 寫入。舊的 commit 和 `ldap_backend` 映像檔裡仍看得到原本的密碼，見 [docs/README.md 的待處理事項](../docs/README.md#待處理事項)。
 
 ---
 
-## 1. 10 層怎麼分
+## 1. 12 層怎麼分
 
-每個 Application 就是 `example/kustomization.yaml` 清單裡的一段，所有段落加起來等於整份清單。
+除了兩個 helm chart（`cgu-09`、`kyverno`），每個 Application 就是 `example/kustomization.yaml` 清單裡的一段，
+所有段落加起來等於整份清單（600 個物件）。物件數不含 PreSync hook，也還沒扣掉模擬 patch 刪除的物件。
 
 | `example/kustomization.yaml` 的段落 | Application | 物件數 |
 |---|---|---|
 | `# Cert-Manager` | `cgu-00-cert-manager` | 47 |
-| `# Istio` + `cluster-local-gateway` | `cgu-01-istio` | 68 |
-| `# OIDC Authservice` + `# Dex`（ldap、ldap-backend、ldap-server、pod-killer） | `cgu-02-auth` | 49 |
+| `# Istio`（含 istio-cni）+ `cluster-local-gateway` | `cgu-01-istio` | 75 |
+| `# OIDC Authservice` + `# Dex`（ldap、ldap-backend、ldap-server、pod-killer） | `cgu-02-auth` | 47 |
 | `# KNative` | `cgu-03-knative` | 155 |
 | `# Kubeflow namespace` / `Roles` / `Istio Resources` | `cgu-04-kubeflow-common` | 11 |
 | `# Katib` 到 `# Training Operator` | `cgu-05-kubeflow-apps` | 160 |
 | `# User namespace` + `# KServe` | `cgu-06-user-kserve` | 49 |
-| `# cgu` 的前 4 個（monitor、qnap-controller、daemonset_watcher、notebook-external-access-controller） | `cgu-07-cgu` | 23 |
-| `# cgu` 的後 2 個（groupshare、namespace_share） | `cgu-08-cgu-storage` | 22 |
+| `# cgu` 的 4 個（monitor、qnap-controller、daemonset_watcher、notebook-external-access-controller） | `cgu-07-cgu` | 29 |
+| `# cgu` 的 2 個（groupshare、namespace_share） | `cgu-08-cgu-storage` | 22 |
 | apply.sh 的 `helm upgrade nvdp`（0.15.1，參數相同） | `cgu-09-nvidia-device-plugin` | 21 |
+| apply.sh 的 `helm upgrade kyverno`（chart 3.3.0，admission controller 2 份） | `kyverno`（第 10 層） | helm chart |
+| `cgu/security`（Kyverno 政策） | `cgu-11-security` | 5 |
 | （模擬環境專用）nfs-subdir-external-provisioner | `cgu-sim-storage` | 7 |
 
-和原本清單只有兩處不同：
+和原本清單的不同：
 - `cluster-local-gateway` 原本寫在 `# KNative` 段，移到 Istio 那一層，因為它是 Istio 的 gateway。
-- `# cgu` 拆成兩層：groupshare 和 namespace_share 的 webhook 要先有 CA Secret（`bootstrap.sh secrets`，現在由 PreSync hook 自動產生）才起得來，
-  所以獨立成最後一層。
+- `# cgu` 拆成三層：`cgu/security` 要等 Kyverno 的 CRD 和 webhook，所以排在最後；groupshare 和 namespace_share 的 webhook 要先有 CA Secret（`bootstrap.sh secrets`，現在由 PreSync hook 自動產生）才起得來，
+  所以獨立成一層。
+- Kyverno 的 Application **一定要叫 `kyverno`**，不能加 `cgu-10-` 前綴：Argo CD 會把 Application 名稱寫進
+  `app.kubernetes.io/instance` 標籤，而 Kyverno 的 aggregated ClusterRole 用 `instance=kyverno`（helm release 名稱）選取，
+  名稱不同會失去權限，Pod 不斷重啟。
+- Kyverno 關掉 `policyReportsCleanup`：它的 hook 用的映像檔 `bitnami/kubectl:1.30.2` 已經下架，同步會一直卡住。
+- `cgu-11-security` 用 `ServerSideDiff=true`：Kyverno 會替政策補上預設值，沒有它會一直顯示 OutOfSync。
+
+還沒決定的：各正式叢集的 `SECURITY_POLICY_ACTION`（Audit / Enforce）在 Argo CD 下怎麼分開設定。
+目前這些層直接用 git 裡的值，只有 `apply.sh` 會讀這個設定。
 
 分層的好處：
 - 部署順序可以控制，前一層 Healthy 才同步下一層。
@@ -116,9 +129,12 @@ cgu-manifests/
 | apply.sh 做的事 | 在 Argo CD 下 |
 |---|---|
 | 用 `env.ini` 的 QNAP IP 和路徑，以 `sed` 改寫 groupshare、namespace-share、ldap-backend 的 YAML | **`sim-patches.yaml`** 的 kustomize patch，同步時才套上，不改 repo 檔案 |
-| `kustomize build example \| preserve_live_state.py \| kubectl apply`，重試 15 次 | **Argo CD 同步**，分 10 層，內建重試 |
+| `kustomize build example \| preserve_live_state.py \| kubectl apply`，重試 15 次 | **Argo CD 同步**，分 12 層，內建重試 |
 | `preserve_live_state.py` 保留叢集自己管理的欄位 | **`argocd-cm-patch.yaml`** 的忽略規則，加上 Application 的 `ignoreDifferences`、PVC 的 `Prune=false,Delete=false` |
 | `helm upgrade nvdp` | **`cgu-09-nvidia-device-plugin`** Application |
+| 叢集沒有 Kyverno 時用 helm 安裝 | **`kyverno`** Application |
+| 用 `env.ini` 的 QNAP IP 改寫 `cgu/security` 的 NFS 政策 | **`sim-patches.yaml`** 的 patch |
+| 用 `JWA_GPU_AFFINITY` 改寫 jupyter-web-app 的 GPU 選項 | **模擬環境不做**，用 git 裡的預設值 |
 | 用 env.ini 帳密 `kubectl patch cm qnap-config` | **`sim-patches.yaml`** 的 patch，模擬環境放假帳密 |
 | 用 env.ini 的 `LDAP_ADMIN_PASSWORD` 建立 Secret `ldap-admin`（`default`、`auth`） | **`sim-ldap-secret.sh`**（`install.sh` 在建立 root Application 前執行），密碼來自 `.sim-ldap-admin-password`；Secret 不在 git、沒有 Argo CD 追蹤標籤 |
 | `addqnap.py` | **不需要**，qnap-controller 會自動在每個 Profile namespace 建立 Secret `qnap` |
@@ -133,14 +149,14 @@ cgu-manifests/
 
 | 檔案 | 說明 |
 |---|---|
-| **`gen.py`** | 產生器。把 10 層寫成 Python 清單，每層產生一個 Application YAML。`python3 gen.py` 產生模擬叢集（`--cluster sim`，預設）；`--cluster NAME` 讀 `clusters/NAME.yaml`。每個 Application 的設定：<br>• 讀叢集檔的 `repo` / `revision`<br>• 自動同步（不 prune、不 selfHeal，見第 5 節）<br>• `ServerSideApply`：最大的 CRD 約 249 KB，接近 client-side apply 註記 262,144 bytes 的上限；SSA 不受這個限制<br>• `SkipDryRunOnMissingResource`、`CreateNamespace`、重試 10 次<br>• 帶上 `example/` 原本的 image 改名、`sim-images.yaml` 的 CI 映像檔，以及 `sim-patches.yaml` 的模擬值<br>NVIDIA plugin 的 MPS 設定直接讀 repo 根目錄的 `mps.config` / `nomps.config`。 |
+| **`gen.py`** | 產生器。把各層寫成 Python 清單，每層產生一個 Application YAML。`python3 gen.py` 產生模擬叢集（`--cluster sim`，預設）；`--cluster NAME` 讀 `clusters/NAME.yaml`。每個 Application 的設定：<br>• 讀叢集檔的 `repo` / `revision`<br>• 自動同步（不 prune、不 selfHeal，見第 5 節）<br>• `ServerSideApply`：最大的 CRD 約 249 KB，接近 client-side apply 註記 262,144 bytes 的上限；SSA 不受這個限制<br>• `SkipDryRunOnMissingResource`、`CreateNamespace`、重試 10 次<br>• 帶上 `example/` 原本的 image 改名、`sim-images.yaml` 的 CI 映像檔，以及 `sim-patches.yaml` 的模擬值<br>NVIDIA plugin 的 MPS 設定直接讀 repo 根目錄的 `mps.config` / `nomps.config`。 |
 | **`clusters/sim.yaml`** | 叢集之間會不同的值：repo、分支、AppProject 名稱、輸出位置、patch 與映像檔覆寫檔，以及儲存設定（`storage.*` 對應 env.ini 的 `QNAP_IP`、`QNAP_MOUNT`、`QNAP_SHARED_NAMESPACE`、`QNAP_NFS_DEPLOYMENT`）。`storage.deployProvisioner: true` 只有模擬叢集用：第 -1 層自己裝 NFS provisioner。正式叢集的檔案還沒建立（要先決定正式環境的位址能不能放進公開 repo）。 |
-| **`out/`** | `gen.py` 的輸出：1 個 AppProject `cgu-sim` 和 11 個 Application，由 `cgu-root` 從 git 同步到叢集。**不要直接改**，要改 `gen.py`、`sim-patches.yaml` 或 `sim-images.yaml`。 |
+| **`out/`** | `gen.py` 的輸出：1 個 AppProject `cgu-sim` 和 13 個 Application，由 `cgu-root` 從 git 同步到叢集。**不要直接改**，要改 `gen.py`、`sim-patches.yaml` 或 `sim-images.yaml`。 |
 | **`root-app.yaml`** | `gen.py` 的輸出：App of apps `cgu-root`，把 `out/` 同步到叢集。只需要 `kubectl apply` 一次。 |
 | **`sim-images.yaml`** | 模擬環境專用的映像檔覆寫，由 `images.yml` workflow 自動維護（格式：`原本的名稱=ghcr.io/...:tag`）。正式環境的 YAML 不受影響；`verify.py` 比對 `example/` 時會排除這些。 |
 | **`set-sim-image.py`** | 更新 `sim-images.yaml` 的小工具，workflow 用它寫入新 tag，也可以手動用來回滾。 |
 | **`sim-patches.yaml`** | **取代 env.ini**。以元件目錄分組，把指向正式環境的值換成模擬值，見第 6 節；另外做幾個模擬環境才需要的調整。 |
-| **`verify.py`** | 離線驗證，不需要連叢集。它照 Argo CD 的方式，把 image 和 patch 寫進每個來源的 kustomization 後 build，然後檢查三件事：<br>① 不含模擬 patch 時，10 層合起來和 `kustomize build example` 完全相同（583 個物件）<br>② 每個模擬 patch 都真的改到物件；kustomize 遇到對不上的 patch 不會報錯<br>③ 最終輸出沒有任何正式環境位址<br>需要 kustomize v5.4.2，和 Argo CD 2.12 內建的版本相同。 |
+| **`verify.py`** | 離線驗證，不需要連叢集。它照 Argo CD 的方式，把 image 和 patch 寫進每個來源的 kustomization 後 build，然後檢查三件事：<br>① 不含模擬 patch 時，所有層合起來和 `kustomize build example` 完全相同（600 個物件；兩個 helm chart 不在比對範圍）<br>② 每個模擬 patch 都真的改到物件；kustomize 遇到對不上的 patch 不會報錯<br>③ 最終輸出沒有任何正式環境位址<br>需要 kustomize v5.4.2，和 Argo CD 2.12 內建的版本相同。 |
 | **`argocd-cm-patch.yaml`** | **取代 `preserve_live_state.py`**。Argo CD 的全域忽略規則，列出由叢集自己管理、不算差異的欄位：<br>• webhook 和 CRD 的 caBundle（cert-manager 注入）<br>• aggregated ClusterRole 的 rules（`ignoreAggregatedRoles` 只藏差異；另一條 ClusterRole 規則讓同步不會把 rules 清空）<br>• cert-manager 改寫的時間格式（`9600h` → `9600h0m0s`）<br>• K8s 1.26 自動補在 StatefulSet `volumeClaimTemplates` 的 `apiVersion/kind`<br>少了它，Argo CD 會一直顯示 OutOfSync。 |
 | **`install.sh`** | 一個指令部署：檢查叢集、模擬 NFS、套用 argocd-cm、建立 LDAP 管理員密碼 Secret（`sim-ldap-secret.sh`）、建立 root Application，等待各層 Healthy，最後執行 `sim-seed.sh`。見第 7 節。 |
 | **`sim-seed.sh`** | 建立測試資料：LDAP 帳號 `user` 和 `ou=Groups`。密碼存在 `.sim-user-password`（第一次執行時產生，不進 git）；LDAP 管理員密碼從 pod 讀取。見第 9 節。 |
@@ -190,11 +206,12 @@ push 之後 `cgu-root` 會自動套用新的 `out/`，各層 Application 再自�
 | `kubeflow/qnap-config` | 正式 QNAP IP 和帳密（base64） | 192.168.123.11、假帳密 |
 | `ldap/backend-deployment` 的 volume `groupshare-storage` | 正式 QNAP 的 NFS（讀寫） | 192.168.123.11:/srv/nfs/shared |
 | `kf-storage/groupshare-nfs-defaults`、`namespace-share-nfs-defaults` | 正式 QNAP 的 NFS（後者加 `/_namespaces`） | 模擬 NFS |
+| ClusterPolicy `kubeflow-profile-volumes` 允許的 NFS server | 正式 QNAP 的 IP | 192.168.123.11 |
 | `kubeflow/jupyter-web-app-config` 的 `sample_pv.yaml`，並掛載蓋過映像內建的同名檔 | 另一台正式 NFS | 模擬 NFS |
 
 模擬環境另外做的調整：
 - pod-killer Service 從 LoadBalancer 改成 ClusterIP。
-- 刪除 ServiceMonitor，因為沒有 Prometheus Operator CRD。
+- 刪除 monitor v71 的 ServiceMonitor 和 PrometheusRule，因為沒有 Prometheus Operator 的 CRD。exporter 照常執行，只是沒有人抓。
 - `pullimage` 縮成 0，和正式環境 .6 相同。
 - 刪除兩個 openldap Ingress：沒有 ingress controller，主機名稱也只是 `*.example`。
 
@@ -245,7 +262,7 @@ bash argocd/install.sh
 
 **root Application 怎麼一層一層部署**
 
-- **按 sync-wave 依序建立**：AppProject `-2`，`cgu-sim-storage` `-1`，接著 `cgu-00` 到 `cgu-09` 是 `0`–`9`。
+- **按 sync-wave 依序建立**：AppProject `-2`，`cgu-sim-storage` `-1`，接著 `cgu-00` 到 `cgu-09` 是 `0`–`9`，`kyverno` 是 `10`，`cgu-11-security` 是 `11`。
 - **等上一層 Healthy 才往下**：`argocd-cm-patch.yaml` 裡的 Application 健康檢查讓 Argo CD 看得到每個子 App 的健康狀態，
   所以每一波都會等上一波 Healthy。沒有這條規則時，Argo CD 2.x 會把所有子 App 一次建立。
 - **層內收斂靠重試**：層內出現 webhook 尚未就緒之類的錯誤，由各 Application 的重試處理，最多 10 次。
@@ -257,6 +274,9 @@ bash argocd/install.sh
   - 這是模擬環境才有的新增來源，不屬於 `example/`，`verify.py` 比對時會排除它。
 
 模擬環境沒有 GPU，所以 `cgu-09` 的 plugin pod 不會排程，這是正常的。
+
+> 下面兩次實測都是加入 Kyverno、istio-cni 和安全政策**之前**的 11 個 Application。新的層只在既有的模擬叢集上加裝測過，
+> 還沒有從空叢集完整安裝過。
 
 **實測：從空叢集一個指令裝好（2026-12-22）**
 
@@ -347,14 +367,9 @@ bash argocd/install.sh
 
 **重建叢集時找回 LDAP 管理員密碼**：沒有 `argocd/.sim-ldap-admin-password`、叢集上也沒有 `ldap-admin` / `openldap` 時，
 `install.sh` 會在步驟 4 停下。密碼必須是原本那組，因為 `ldap` namespace 的 `ldap_backend` 映像檔把它寫死在程式裡
-（[docs/README.md](../docs/README.md#待處理事項) 的步驟 5 完成前都不能換）。從 git 歷史取回，不會印到畫面上：
-
-```
-git show c83ae153:common/dex/overlays/ldap/params.env | sed -n 's/^ldap_bind_pw=//p' | tr -d '\r\n' \
-  > argocd/.sim-ldap-admin-password && chmod 600 argocd/.sim-ldap-admin-password
-```
-
-`c83ae153` 是密碼移出 git 前的最後一個 commit。檔案結尾的換行和 CR 會被 `sim-ldap-secret.sh` 忽略。
+（[docs/README.md](../docs/README.md#待處理事項) 的步驟 5 完成前都不能換）。所以請保留 `argocd/.sim-ldap-admin-password`
+（權限 600，不進 git），或從你自己的私人備份放回同一個位置，再重新執行 `install.sh`。檔案結尾的換行和 CR 會被
+`sim-ldap-secret.sh` 忽略。
 
 ### 測試登入帳號（模擬環境）
 
@@ -430,7 +445,7 @@ bash ~/k8s-vms/sim-up.sh --reset    # 先清空叢集（kubeadm reset、模擬 N
 - Ubuntu 24.04、kubeadm K8s 1.26.15、containerd 1.7.29、Flannel，pod 網段 10.244.0.0/16
 - Argo CD v2.12.13，UI 在 NodePort 30443
 
-驗證結果：11 個 Application 全部 Synced / Healthy，可以登入 Kubeflow，可以建立 Notebook。Notebook 的家目錄和
+驗證結果（2026-12-22，加入 Kyverno 前）：11 個 Application 全部 Synced / Healthy，可以登入 Kubeflow，可以建立 Notebook。Notebook 的家目錄和
 namespace 共享區都掛在模擬 NFS 上。整個叢集裡找不到任何正式環境位址。
 
 2026-12-22 用 `kubeadm reset` 清空叢集後重新安裝：`install.sh` 一個指令、410 秒全部 Synced / Healthy，
@@ -448,7 +463,7 @@ push 到 argocd-10-layers
    │
    ├─ ci.yml（GitHub）      kustomize build example → out/ 是否最新 → verify.py
    │
-   ├─ images.yml（GitHub）  只在 cgu/monitor、cgu/groupshare/webhook 有變動時：
+   ├─ images.yml（GitHub）  只在 cgu/groupshare/webhook 有變動時：
    │                        建置 → 推到 ghcr.io/alfred141/<名稱>:<commit 前 7 碼>
    │                        → 寫進 sim-images.yaml → gen.py + verify.py → bot commit 回分支
    │
@@ -461,8 +476,9 @@ push 到 argocd-10-layers
 | `images.yml` | `argocd-10-layers` 上相關檔案變動，或手動執行（可選 `all` / 單一映像檔） | 建置映像檔並更新模擬環境的 tag |
 | `cgu-deploy.yml` | 只能手動執行 | 正式叢集（`cgu-25` / `cgu-4` / `cgu-6`），在該叢集的 self-hosted runner 上從 Environment Secrets 產生 `env.ini`，預設只做唯讀檢查 |
 
-- **需要建置映像檔的只有程式碼包在映像檔裡的元件**：`cgu-monitor`、`groupshare-webhook`。
-  groupshare / namespace-share controller 和 webhook 的程式碼由 kustomize 產生的 ConfigMap 掛載，
+- **`images.yml` 只建置 `groupshare-webhook`**（Dockerfile 或 requirements 有變動時）。monitor v71 的映像檔只有套件，手動建置，
+  見 [cgu/monitor/v71/README.md](../cgu/monitor/v71/README.md)。
+  groupshare / namespace-share controller、webhook 和 monitor v71 的程式碼由 kustomize 產生的 ConfigMap 掛載，
   改 code 直接 push，Argo CD 同步後 Pod 就會換成新版本。
 - **回滾映像檔**：`python3 argocd/set-sim-image.py <原本的名稱>=<舊的映像檔>`，或把該行從 `sim-images.yaml`
   刪掉，改回原本的 Docker Hub 映像檔，然後 `python3 argocd/gen.py` 並 commit。
@@ -485,7 +501,8 @@ Variables 寫成 `env.ini`，跑完就刪掉。
 所以目前還不能執行：缺 self-hosted runner（步驟 3），而且 workflow 不在預設分支上（步驟 0）。
 三個 Environment 也都還要新增 Secret `LDAP_ADMIN_PASSWORD`（見下表），沒有它 `apply.sh` 會直接停止。
 在這之前，正式環境仍是在各台 master 上手動執行 `./apply.sh`：每台 master 的 `env.ini` 都要先加上
-`LDAP_ADMIN_PASSWORD='<正式 LDAP 目前的密碼>'`（單引號，見 `env.ini.example`），目前的 `env.ini`、`env.ini.25/.4/.6` 都還沒有這一行。
+`LDAP_ADMIN_PASSWORD='<正式 LDAP 目前的密碼>'`（單引號，見 `env.ini.example`），各叢集原本的 `env.ini` 都還沒有這一行。
+三個 Environment 也還沒有 `JWA_GPU_AFFINITY` 和 `SECURITY_POLICY_ACTION`，執行前要先補（見下表）。
 
 **哪些放 Secret、哪些放 Variable**
 
@@ -500,6 +517,8 @@ Variables 寫成 `env.ini`，跑完就刪掉。
 | `QNAP_SHARED_NAMESPACE` | Variable | 共享區所在的 namespace | 同上 |
 | `QNAP_NFS_DEPLOYMENT` | Variable | NFS 部署方式 | 同上 |
 | `APPLY_SKIP_NAMESPACES` | Variable | apply.sh 要跳過的 namespace，只有 `cgu-6` 有 | 同上 |
+| `JWA_GPU_AFFINITY` | Variable | 建立 Notebook 時可選的 GPU 型號，每個叢集不同。沒設定會用 repo 的預設清單，可能和該叢集的 GPU 不符 | 同上 |
+| `SECURITY_POLICY_ACTION` | Variable | Kyverno 安全政策的模式：`Enforce`（沒設定時的預設，違規直接擋下）或 `Audit`（只記錄）。既有叢集第一次執行請先設 `Audit`，看過 PolicyReport 再改 `Enforce`；其他值會讓 `apply.sh` 停止 | 新增 |
 
 Secret 的值設定後就看不到，log 裡也會被遮成 `***`；Variable 的值看得到，所以只放不敏感的設定。
 
@@ -531,13 +550,14 @@ for E in cgu-25 cgu-4 cgu-6; do gh api -X PUT "repos/$R/environments/$E" >/dev/n
 網頁：Settings → Environments → 點進 `cgu-25` → **Environment secrets → Add secret**，
 以及 **Environment variables → Add variable**，依上表逐一新增。三個 Environment 都要做。
 
-命令列：直接從主機上原本的 `env.ini.<叢集>` 匯入，值不會顯示在畫面上：
+命令列：從各叢集自己保存的 `env.ini` 匯入，值不會顯示在畫面上。這些檔案已經不在 git 裡，下面的 `env.ini.<叢集>` 要換成
+你手上那份的路徑。在正式 master 上 `git pull` 之前，先把 `env.ini*` 複製到 repo 以外的地方（權限 600），因為合併會刪掉它們：
 
 ```
 R=alfred141/cgu-manifests
 import_env() {   # 用法：import_env <Environment> <env.ini 檔>
   gh secret   set -R "$R" --env "$1" -f <(grep -E '^(MASTER_IP|QNAP_IP|QNAP_USERNAME|QNAP_PASSWORD)=' "$2")
-  gh variable set -R "$R" --env "$1" -f <(grep -E '^(QNAP_MOUNT|QNAP_SHARED_NAMESPACE|QNAP_NFS_DEPLOYMENT|APPLY_SKIP_NAMESPACES)=' "$2")
+  gh variable set -R "$R" --env "$1" -f <(grep -E '^(QNAP_MOUNT|QNAP_SHARED_NAMESPACE|QNAP_NFS_DEPLOYMENT|APPLY_SKIP_NAMESPACES|JWA_GPU_AFFINITY|SECURITY_POLICY_ACTION)=' "$2")
 }
 import_env cgu-25 env.ini.25
 import_env cgu-4  env.ini.4
@@ -580,7 +600,8 @@ gh run watch -R alfred141/cgu-manifests
 ```
 
 - 先用 `mode=check`：只跑唯讀的 `cgu/groupshare/scripts/check.sh`，確認 env.ini 的值和 runner 都正常。
-- `mode=apply` 會執行整個 `apply.sh`，會刪除重建 `istio-ingressgateway`，全體使用者短暫斷線。
+- `mode=apply` 會執行整個 `apply.sh`，有變動的元件會重啟。`istio-ingressgateway` 的 Service 只有在類型不是 ClusterIP 時才會刪除重建，
+  那時全體使用者會短暫斷線。
 
 ---
 
@@ -593,7 +614,7 @@ gh run watch -R alfred141/cgu-manifests
 | 1 | ~~映像檔快取~~ | ✅ 已完成並實測：`registry-cache.sh`、`warm-cache.py`，見第 10 節；VM 上沒有映像檔時，從零到全部完成約 9 分鐘（第 7 節） | 全新 VM 不必再從外網下載 Kubeflow 的映像檔，也不會被 Docker Hub 限流 | 防火牆 port 和 linger 要用 root 做一次 |
 | 2 | 預先做好的 VM 範本 | 做一個已經裝好 containerd 1.7、kubeadm 1.26.15，也預先下載好映像檔的 qcow2 範本，建 VM 時直接複製 | 建 VM 加 kubeadm init 壓到約 2–3 分鐘，不用重灌 Ubuntu 和跑 apt | 主機專用，不放進 repo |
 | 3 | openldap 平行啟動 | 在 `sim-patches.yaml` 把 openldap StatefulSet 的 `podManagementPolicy` 改成 `Parallel` | `cgu-02-auth` 是最慢的一層（144 秒），約可省 1–2 分鐘 | 只在模擬環境，不改 `example/` |
-| 4 | 合併互不相依的層 | 06（user-kserve）、07（cgu）、09（nvidia-device-plugin）放到同一個 wave | 約省 40 秒（每次換 wave 要等 10–20 秒） | 會偏離原本 10 層的順序，效益小 |
+| 4 | 合併互不相依的層 | 06（user-kserve）、07（cgu）、09（nvidia-device-plugin）放到同一個 wave | 約省 40 秒（每次換 wave 要等 10–20 秒） | 會偏離原本的分層順序，效益小 |
 | 5a | ~~一個指令從零到好~~ | ✅ 已完成：`~/k8s-vms/sim-up.sh`，見第 10 節 | 重建只要一個指令 | |
 | 5b | ~~自動建立測試資料~~ | ✅ 已完成：`sim-seed.sh`，由 `install.sh` 執行，見第 9 節 | 重建後不用手動 `ldapadd` | 測試 Notebook 沒有自動建立：映像檔約 19 GB，開不開由使用者決定 |
 | 5c | ~~修掉 OutOfSync 的小狀況~~ | ✅ 已完成：`install.sh` 第 7 步會對 `cgu-root` 做 hard refresh | 裝完時 root app 不再停在過時的 OutOfSync | `--no-wait` 時不做 |

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Set simulation image overrides in sim-images.yaml (used by .github/workflows/images.yml).
 
-  python3 set-sim-image.py markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:abc1234 [...]
+  python3 set-sim-image.py docker.io/cguaicadmin/groupshare-webhook=ghcr.io/alfred141/groupshare-webhook:abc1234 [...]
 
 An entry with the same name (left of '=') is replaced. Run gen.py afterwards.
 """

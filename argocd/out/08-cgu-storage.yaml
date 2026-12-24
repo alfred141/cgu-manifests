@@ -19,8 +19,7 @@ spec:
     kustomize:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
-      - docker.io/cguaicadmin/ldap_backend:v2610121415
-      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
+      - docker.io/cguaicadmin/ldap_backend:v2611200123
       patches:
       - target:
           version: v1
@@ -33,8 +32,7 @@ spec:
     kustomize:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
-      - docker.io/cguaicadmin/ldap_backend:v2610121415
-      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
+      - docker.io/cguaicadmin/ldap_backend:v2611200123
       patches:
       - target:
           version: v1
@@ -47,8 +45,7 @@ spec:
     kustomize:
       images:
       - gcr.io/kubebuilder/kube-rbac-proxy=quay.io/brancz/kube-rbac-proxy
-      - docker.io/cguaicadmin/ldap_backend:v2610121415
-      - markjiang10/cgu-monitor=ghcr.io/alfred141/cgu-monitor:3883d0c
+      - docker.io/cguaicadmin/ldap_backend:v2611200123
   syncPolicy:
     automated:
       prune: false
