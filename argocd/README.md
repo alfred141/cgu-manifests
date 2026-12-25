@@ -244,8 +244,9 @@ bash argocd/install.sh
 4. **Argo CD 設定**：套用 `argocd-cm-patch.yaml`，內容是忽略規則和 Application 健康檢查。
    接著執行 `sim-ldap-secret.sh`，建立 LDAP 管理員密碼的 Secret `ldap-admin`（`cgu-02-auth` 需要它）。
 5. **root Application**：`kubectl apply -f root-app.yaml`，接下來都由 Argo CD 自動完成。
-6. **等待並回報**：等 `out/` 裡的每個 Application 都 Synced / Healthy，各印出經過的秒數；超過 60 分鐘還沒完成就列出狀態並失敗。
+6. **等待並回報**：先對所有 Application 做 hard refresh（剛 push 完時，顯示的仍是舊版的狀態），再等 `out/` 裡的每個 Application 都 Synced / Healthy，各印出經過的秒數；超過 60 分鐘還沒完成就列出狀態並失敗。
    已經 Healthy、只因為「git 已移除、等待手動清除的物件」而 OutOfSync 的層不會一直等，最後會用 `NOTICE` 列出這些物件。
+   全部完成後會再 hard refresh 一次，確認仍然一致才回報完成。
 7. **重新比對 root app**：對 `cgu-root` 做一次 hard refresh，消除剛裝完時短暫的 OutOfSync。
 8. **測試資料**：執行 `sim-seed.sh`，建好 LDAP 測試帳號 `user`。
 
@@ -264,10 +265,12 @@ bash argocd/install.sh
 
 **既有模擬叢集升級（monitor v53 → v71，加入 Kyverno、istio-cni、安全政策）**
 
-> 這一段是比對新舊兩版的 render 並讀程式碼推導出來的，**還沒有在叢集上實測**。升級時請確認實際狀況和這裡寫的相同。
+> 2026-12-25 在模擬叢集實測過一次（舊版 `9856f2dd` 升級到這一版）：殘留的正好是下表 6 個物件，刪除後 6 秒內回到 Synced。
+> 模擬叢集沒有 Prometheus，累積費用接續等相關功能沒有測到。
 
 prune 是關的，所以新版 git 不再包含的 6 個物件會留在叢集上，`cgu-05-kubeflow-apps` 和 `cgu-07-cgu` 會停在 OutOfSync
-（`install.sh` 會印出 `NOTICE` 並繼續），舊的 v53 exporter 也會和 v71 同時執行：
+（`install.sh` 會印出 `NOTICE` 並繼續），舊的 v53 exporter 也會和 v71 同時執行。升級途中 `cgu-07-cgu` 可能先以舊的 Application 設定
+同步新的 git，出現找不到 ServiceMonitor／PrometheusRule 的錯誤；它會自己重試（實測約 1 分鐘恢復），不用處理：
 
 | Application | 留下的物件 |
 |---|---|
@@ -315,7 +318,7 @@ prune 是關的，所以新版 git 不再包含的 6 個物件會留在叢集上
    kubectl -n knative-serving rollout restart deploy
    ```
 
-   Notebook 從 Kubeflow 介面停止再啟動（會中斷正在執行的工作）。最後再列一次，應該沒有任何輸出。
+   Notebook 從 Kubeflow 介面停止再啟動（會中斷正在執行的工作）。等舊 Pod 結束後（可能超過 1 分鐘）再列一次，應該沒有任何輸出。
 
 舊的 LDAP Secret `openldap`、`openldap-ltb-passwd` 不在這 6 個裡，由 `sim-ldap-secret.sh` 處理，見上一段。
 
@@ -334,8 +337,8 @@ prune 是關的，所以新版 git 不再包含的 6 個物件會留在叢集上
 
 模擬環境沒有 GPU，所以 `cgu-09` 的 plugin pod 不會排程，這是正常的。
 
-> 下面兩次實測都是加入 Kyverno、istio-cni 和安全政策**之前**的 11 個 Application。新的層只在既有的模擬叢集上加裝測過，
-> 還沒有從空叢集完整安裝過。
+> 下面兩次實測都是加入 Kyverno、istio-cni 和安全政策**之前**的 11 個 Application。加入之後的版本在 2026-12-25 從空叢集
+> 安裝過一次：**415 秒**後連同 `cgu-root` 共 14 個 Application 都是 Synced / Healthy，LDAP 登入、Notebook 和安全政策都正常。
 
 **實測：從空叢集一個指令裝好（2026-12-22）**
 

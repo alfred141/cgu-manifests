@@ -222,7 +222,10 @@ def root_app():
                        "directory": {"include": "*.yaml"}},
             "destination": {"server": DEST_SERVER, "namespace": "argocd"},
             # prune off: removing a file from out/ does not delete that Application.
-            "syncPolicy": {"automated": {"prune": False, "selfHeal": True}},
+            "syncPolicy": {
+                "automated": {"prune": False, "selfHeal": True},
+                "retry": {"limit": 10, "backoff": {"duration": "10s", "factor": 2, "maxDuration": "3m"}},
+            },
         },
     }
 

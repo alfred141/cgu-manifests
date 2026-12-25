@@ -64,36 +64,61 @@ app_names() {
        app && meta && /^  name: / {print $2}' "$HERE"/out/*.yaml
 }
 # Prints "ok" (Synced/Healthy), "prune <objects>" (Healthy, and OutOfSync only because of objects that were
-# removed from git: prune is off, so that never becomes Synced by itself) or "wait" (anything else).
+# removed from git: prune is off, so that never becomes Synced by itself), "refresh" (a refresh was requested and
+# is not done, so the status is old) or "wait" (anything else).
 app_state() {
   kubectl -n argocd get application "$1" -o json 2>/dev/null | jq -r '
     [.status.resources[]? | select(.status == "OutOfSync")] as $out
-    | if .status.health.status != "Healthy" then "wait"
+    | if .metadata.annotations["argocd.argoproj.io/refresh"] then "refresh"
+      elif .status.health.status != "Healthy" then "wait"
       elif .status.sync.status == "Synced" then "ok"
       elif .status.sync.status == "OutOfSync" and ($out | length) > 0 and ($out | all(.requiresPruning == true))
       then "prune " + ($out | map(.kind + " " + (if (.namespace // "") == "" then "" else .namespace + "/" end) + .name) | join(", "))
       else "wait" end' 2>/dev/null || true
 }
+# "refresh" as above, "busy" while the root app syncs (or has never synced), else "idle"
+root_state() {
+  kubectl -n argocd get application cgu-root -o json 2>/dev/null | jq -r '
+    if .metadata.annotations["argocd.argoproj.io/refresh"] then "refresh"
+    elif (.status.operationState.phase // "Running") == "Running" then "busy" else "idle" end' 2>/dev/null || true
+}
 apps="$(app_names)"
 [ "$(wc -w <<<"$apps")" = "$(grep -lx 'kind: Application' "$HERE"/out/*.yaml | wc -l)" ] && [ -n "$apps" ] \
   || { echo "cannot read the Application names from $HERE/out/*.yaml; run gen.py again" >&2; exit 1; }
+# Right after a push the Applications still show the result for the old commit, so Synced/Healthy means nothing
+# yet. A hard refresh makes Argo CD read git again; it removes the annotation when the comparison is done.
+refresh_all() {
+  for a in cgu-root $apps; do   # an Application that the root app has not created yet is skipped
+    kubectl -n argocd annotate application "$a" argocd.argoproj.io/refresh=hard --overwrite >/dev/null 2>&1 || true
+  done
+}
 start=$(date +%s); declare -A done_at=() leftover=()
+confirming=0
+refresh_all
 while :; do
-  waiting=""
+  waiting=""; refreshing=""; leftover=()
+  # the root app creates and updates the others: nothing is final while its sync is running
+  case "$(root_state)" in idle) ;; refresh) refreshing=" cgu-root" ;; *) waiting=" cgu-root" ;; esac
   for a in $apps; do
-    [ -n "${done_at[$a]:-}" ] && continue
     st="$(app_state "$a")"
     case "$st" in
-      ok) done_at[$a]=$(( $(date +%s) - start )); log "$a Healthy (+${done_at[$a]}s)" ;;
+      ok) [ -n "${done_at[$a]:-}" ] || { done_at[$a]=$(( $(date +%s) - start )); log "$a Healthy (+${done_at[$a]}s)"; } ;;
       "prune "*)
-        done_at[$a]=$(( $(date +%s) - start )); leftover[$a]="${st#prune }"
-        log "$a Healthy (+${done_at[$a]}s), still OutOfSync: only objects removed from git are left" ;;
-      *) waiting="$waiting $a" ;;
+        leftover[$a]="${st#prune }"
+        [ -n "${done_at[$a]:-}" ] || { done_at[$a]=$(( $(date +%s) - start ))
+          log "$a Healthy (+${done_at[$a]}s), still OutOfSync: only objects removed from git are left"; } ;;
+      refresh) refreshing="$refreshing $a" ;;
+      *) waiting="$waiting $a"
+         [ -z "${done_at[$a]:-}" ] || { unset "done_at[$a]"; log "$a is changing again"; } ;;
     esac
   done
-  [ -z "$waiting" ] && break
+  [ -z "$waiting" ] || confirming=0
+  if [ -z "$waiting$refreshing" ]; then
+    [ "$confirming" = 1 ] && break
+    confirming=1; refresh_all      # all done: compare everything with git once more before saying so
+  fi
   if [ $(( $(date +%s) - start )) -gt 3600 ]; then
-    log "still not Synced/Healthy after 60 min:$waiting"; kubectl -n argocd get applications; exit 1
+    log "still not Synced/Healthy after 60 min:$waiting$refreshing"; kubectl -n argocd get applications; exit 1
   fi
   sleep 10
 done
