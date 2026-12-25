@@ -6,6 +6,7 @@ from typing import List, Dict, Optional, Tuple, Any
 from datetime import datetime
 import asyncio
 import logging
+import threading
 import time
 from cachetools import TTLCache
 
@@ -37,7 +38,9 @@ class GPUService:
         self._cache_lock = asyncio.Lock()
         self._build_lock = asyncio.Lock()
         self._background_task: Optional[asyncio.Task] = None
+        self._last_failure: Tuple[float, Optional[Exception]] = (0.0, None)  # 最近一次抓取失敗的時間與原因
         self._gpu_metrics_history: Dict[Tuple[str, str, str, int], List[Dict[str, Any]]] = {}
+        self._history_lock = threading.Lock()
     
     async def build_gpu_dashboard(self, use_cache: bool = True) -> GPUDashboardResponse:
         """
@@ -57,10 +60,21 @@ class GPUService:
             return self.cache[cache_key]
         
         # 同一時間只允許一份抓取：避免快取過期時，每個請求各抓一次全部資料而耗盡記憶體
+        started_waiting = time.monotonic()
         async with self._build_lock:
             if use_cache and cache_key in self.cache:
                 return self.cache[cache_key]
-            return await self._fetch_gpu_dashboard(cache_key)
+            # 排隊期間那次抓取失敗了：直接共用結果，不要每個人再各等一次逾時
+            failed_at, error = self._last_failure
+            if error is not None and failed_at >= started_waiting:
+                raise error
+            try:
+                dashboard = await self._fetch_gpu_dashboard(cache_key)
+            except Exception as e:
+                self._last_failure = (time.monotonic(), e)
+                raise
+            self._last_failure = (0.0, None)
+            return dashboard
     
     async def _fetch_gpu_dashboard(self, cache_key: str) -> GPUDashboardResponse:
         """實際抓取並建構儀表板資料（呼叫端須持有 _build_lock）"""
@@ -70,16 +84,8 @@ class GPUService:
             gpu_nodes = await asyncio.to_thread(k8s_client.get_gpu_nodes)
             gpu_pods = await asyncio.to_thread(k8s_client.get_pods_using_gpus)
             
-            # 按節點分組 pods
-            pods_by_node = self._group_pods_by_node(gpu_pods)
-            
-            # 為每個節點匹配 GPU
-            node_statuses = []
-            for node in gpu_nodes:
-                node_name = node.metadata.name
-                node_pods = pods_by_node.get(node_name, [])
-                node_status = self._match_pods_to_gpus(node, node_pods)
-                node_statuses.append(node_status)
+            # 會查詢 Prometheus，放到執行緒以免卡住事件迴圈（含健康檢查）
+            node_statuses = await asyncio.to_thread(self._build_node_statuses, gpu_nodes, gpu_pods)
             
             # 計算彙總統計
             dashboard_data = self._aggregate_dashboard_data(node_statuses)
@@ -94,6 +100,21 @@ class GPUService:
         except Exception as e:
             logger.error(f"Failed to build GPU dashboard: {e}")
             raise
+    
+    def _build_node_statuses(
+        self,
+        gpu_nodes: List[client.V1Node],
+        gpu_pods: List[client.V1Pod]
+    ) -> List[NodeGPUStatus]:
+        """為每個節點匹配 GPU（在執行緒中執行）"""
+        pods_by_node = self._group_pods_by_node(gpu_pods)
+        with self._history_lock:
+            node_statuses = [
+                self._match_pods_to_gpus(node, pods_by_node.get(node.metadata.name, []))
+                for node in gpu_nodes
+            ]
+            self._prune_gpu_metrics_history()
+        return node_statuses
     
     def _group_pods_by_node(self, pods: List[client.V1Pod]) -> Dict[str, List[client.V1Pod]]:
         """
@@ -186,7 +207,7 @@ class GPUService:
                             node_name,
                             pod.metadata.namespace,
                             pod.metadata.uid,
-                            gpu_index
+                            i  # pod 內的第幾張；不能用節點上的序號，別的 pod 增減時會跟著移動
                         )
                         metric = gpu_metrics[i] if gpu_metrics and i < len(gpu_metrics) else None
 
@@ -229,12 +250,9 @@ class GPUService:
         metric_key: Tuple[str, str, str, int],
         metric: Dict[str, Any]
     ) -> None:
-        """記錄 GPU 使用率樣本並清除平均視窗外的舊資料"""
-        now = time.time()
-        cutoff = now - settings.GPU_METRICS_AVERAGE_WINDOW_SECONDS
-
+        """記錄 GPU 使用率樣本"""
         sample = {
-            'timestamp': now,
+            'timestamp': time.time(),
             'name': metric.get('name'),
             'utilization_gpu': metric.get('utilization_gpu'),
             'utilization_memory': metric.get('utilization_memory'),
@@ -245,37 +263,32 @@ class GPUService:
             'power_limit': metric.get('power_limit'),
         }
 
-        samples = self._gpu_metrics_history.setdefault(metric_key, [])
-        samples.append(sample)
+        self._gpu_metrics_history.setdefault(metric_key, []).append(sample)
 
-        self._gpu_metrics_history[metric_key] = [
-            existing_sample
-            for existing_sample in samples
-            if existing_sample.get('timestamp', 0) >= cutoff
+    def _get_valid_samples(self, metric_key: Tuple[str, str, str, int]) -> List[Dict[str, Any]]:
+        """取得仍在平均視窗內的樣本；Prometheus 長時間失效時，過期的資料不會再顯示"""
+        cutoff = time.time() - settings.GPU_METRICS_AVERAGE_WINDOW_SECONDS
+        return [
+            sample
+            for sample in self._gpu_metrics_history.get(metric_key, [])
+            if sample.get('timestamp', 0) >= cutoff
         ]
 
-        # 清除其他 GPU/Pod 已過期或已無樣本的歷史資料，避免記憶體無限成長
-        expired_keys = []
-        for key, key_samples in self._gpu_metrics_history.items():
-            valid_samples = [
-                existing_sample
-                for existing_sample in key_samples
-                if existing_sample.get('timestamp', 0) >= cutoff
-            ]
+    def _prune_gpu_metrics_history(self) -> None:
+        """清除平均視窗外的歷史資料，避免記憶體無限成長（每次刷新做一次）"""
+        for key in list(self._gpu_metrics_history):
+            valid_samples = self._get_valid_samples(key)
             if valid_samples:
                 self._gpu_metrics_history[key] = valid_samples
             else:
-                expired_keys.append(key)
-
-        for key in expired_keys:
-            self._gpu_metrics_history.pop(key, None)
+                del self._gpu_metrics_history[key]
 
     def _get_average_gpu_metrics(
         self,
         metric_key: Tuple[str, str, str, int]
     ) -> Dict[str, Optional[int]]:
         """取得 GPU 使用率與 GPU 記憶體使用率在設定視窗內的平均值"""
-        samples = self._gpu_metrics_history.get(metric_key, [])
+        samples = self._get_valid_samples(metric_key)
 
         def average_metric(field_name: str) -> Optional[int]:
             values = [
@@ -297,7 +310,7 @@ class GPUService:
         metric_key: Tuple[str, str, str, int]
     ) -> Optional[Dict[str, Any]]:
         """取得平均視窗內最新一筆 GPU 指標，供瞬時欄位在暫時取不到 nvidia-smi 時回填"""
-        samples = self._gpu_metrics_history.get(metric_key, [])
+        samples = self._get_valid_samples(metric_key)
         if not samples:
             return None
         return max(samples, key=lambda sample: sample.get('timestamp', 0))

@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     USE_INCLUSTER_CONFIG: bool = True  # 是否使用集群內配置
     KUBECONFIG_PATH: str = os.path.expanduser("~/.kube/config")
     
+    # 逾時（秒）。抓取期間其他請求都在等，兩次查詢加上 Prometheus 的總時間要低於 nginx 預設的 60 秒
+    K8S_CONNECT_TIMEOUT: float = 3
+    K8S_READ_TIMEOUT: float = 15  # 等待伺服器送出資料的時間，不是整個下載的時間
+    
     # 快取設置
     CACHE_TTL: int = 10  # 快取生存時間（秒）
     ENABLE_BACKGROUND_REFRESH: bool = True  # 是否啟用背景刷新

@@ -8,13 +8,26 @@ from typing import List, Optional, Dict
 import json
 import logging
 import math
+import threading
 import time
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
+from urllib3.exceptions import ReadTimeoutError
+from urllib3.util.retry import Retry
+
 from .config import settings
 
 logger = logging.getLogger(__name__)
+
+
+class _RetryExceptReadTimeout(Retry):
+    """連線中斷可以重試，讀取逾時不重試：urllib3 預設重試 3 次，等待時間會變成 4 倍"""
+    
+    def increment(self, method=None, url=None, response=None, error=None, *args, **kwargs):
+        if isinstance(error, ReadTimeoutError):
+            raise error
+        return super().increment(method, url, response, error, *args, **kwargs)
 
 
 class KubernetesClient:
@@ -38,6 +51,7 @@ class KubernetesClient:
         if not hasattr(self, '_initialized'):
             self._gpu_metrics_cache: List[Dict] = []
             self._gpu_metrics_cache_time = 0.0
+            self._gpu_metrics_lock = threading.Lock()
             self._initialize()
             self._initialized = True
     
@@ -53,7 +67,7 @@ class KubernetesClient:
                 logger.info(f"Loading Kubernetes configuration from {settings.KUBECONFIG_PATH}")
                 config.load_kube_config(config_file=settings.KUBECONFIG_PATH)
             
-            self.core_v1 = client.CoreV1Api()
+            self.core_v1 = self._create_core_v1()
             logger.info("Kubernetes client initialized successfully")
             
         except Exception as e:
@@ -62,11 +76,22 @@ class KubernetesClient:
             try:
                 logger.info("Trying alternative configuration...")
                 config.load_kube_config()
-                self.core_v1 = client.CoreV1Api()
+                self.core_v1 = self._create_core_v1()
                 logger.info("Kubernetes client initialized with kubeconfig")
             except Exception as fallback_error:
                 logger.error(f"All Kubernetes configuration attempts failed: {fallback_error}")
                 raise
+    
+    @staticmethod
+    def _create_core_v1() -> client.CoreV1Api:
+        """建立 API 客戶端，最多重試一次"""
+        configuration = client.Configuration.get_default_copy()
+        configuration.retries = _RetryExceptReadTimeout(total=1)
+        return client.CoreV1Api(client.ApiClient(configuration))
+    
+    @staticmethod
+    def _timeout() -> tuple:
+        return (settings.K8S_CONNECT_TIMEOUT, settings.K8S_READ_TIMEOUT)
     
     def get_gpu_nodes(self) -> List[client.V1Node]:
         """
@@ -77,7 +102,7 @@ class KubernetesClient:
         """
         try:
             # 列出所有節點
-            nodes = self.core_v1.list_node()
+            nodes = self.core_v1.list_node(_request_timeout=self._timeout())
             gpu_nodes = []
             
             for node in nodes.items:
@@ -121,6 +146,7 @@ class KubernetesClient:
             pods = self.core_v1.list_pod_for_all_namespaces(
                 field_selector="status.phase!=Succeeded,status.phase!=Failed,metadata.namespace!=pullimage",
                 resource_version="0",
+                _request_timeout=self._timeout(),
             )
             gpu_pods = []
             
@@ -153,7 +179,10 @@ class KubernetesClient:
             List[V1Pod]: Pod 列表
         """
         try:
-            pods = self.core_v1.list_namespaced_pod(namespace=namespace)
+            pods = self.core_v1.list_namespaced_pod(
+                namespace=namespace,
+                _request_timeout=self._timeout(),
+            )
             logger.info(f"Found {len(pods.items)} pods in namespace {namespace}")
             return pods.items
             
@@ -241,78 +270,90 @@ class KubernetesClient:
         """從 Prometheus 的 DCGM 指標取得指定 Pod 使用的 GPU 資料。"""
         del container_name
 
-        try:
+        metrics = [
+            metric.copy()
+            for metric in self._get_all_gpu_metrics()
+            if metric['namespace'] == namespace and metric['pod_name'] == pod_name
+        ]
+        metrics.sort(key=lambda metric: metric['index'])
+        return metrics or None
+    
+    def _get_all_gpu_metrics(self) -> List[Dict]:
+        """
+        取得全部 GPU 指標，5 秒內重複使用上一次的結果。
+        
+        查詢失敗時同樣記住 5 秒（視為沒有資料），否則 Prometheus 逾時時每個 pod 都要各等一次。
+        """
+        with self._gpu_metrics_lock:
             if time.monotonic() - self._gpu_metrics_cache_time > 5:
-                query = (
-                    '{__name__=~"DCGM_FI_DEV_(GPU_UTIL|MEM_COPY_UTIL|FB_USED|'
-                    'FB_FREE|GPU_TEMP|POWER_USAGE)"}'
-                )
-                url = f"{settings.PROMETHEUS_URL.rstrip('/')}/api/v1/query?{urlencode({'query': query})}"
-                with urlopen(url, timeout=10) as response:
-                    payload = json.load(response)
-
-                if payload.get('status') != 'success':
-                    raise RuntimeError(f"Prometheus query failed: {payload}")
-
-                metrics_by_gpu: Dict[tuple, Dict] = {}
-                field_by_metric = {
-                    'DCGM_FI_DEV_GPU_UTIL': 'utilization_gpu',
-                    'DCGM_FI_DEV_MEM_COPY_UTIL': 'utilization_memory',
-                    'DCGM_FI_DEV_FB_USED': 'memory_used',
-                    'DCGM_FI_DEV_FB_FREE': 'memory_free',
-                    'DCGM_FI_DEV_GPU_TEMP': 'temperature',
-                    'DCGM_FI_DEV_POWER_USAGE': 'power_draw',
-                }
-
-                for result in payload.get('data', {}).get('result', []):
-                    labels = result.get('metric', {})
-                    metric_name = labels.get('__name__')
-                    field_name = field_by_metric.get(metric_name)
-                    exported_namespace = labels.get('exported_namespace')
-                    exported_pod = labels.get('exported_pod')
-                    gpu_index = labels.get('gpu')
-                    if not field_name or not exported_namespace or not exported_pod or gpu_index is None:
-                        continue
-
-                    try:
-                        value = float(result['value'][1])
-                        index = int(gpu_index)
-                    except (KeyError, TypeError, ValueError):
-                        continue
-                    if not math.isfinite(value):
-                        continue
-                    if field_name != 'power_draw':
-                        value = round(value)
-
-                    key = (exported_namespace, exported_pod, index)
-                    metric = metrics_by_gpu.setdefault(key, {
-                        'namespace': exported_namespace,
-                        'pod_name': exported_pod,
-                        'index': index,
-                        'name': labels.get('modelName'),
-                        'power_limit': None,
-                    })
-                    metric[field_name] = value
-
-                for metric in metrics_by_gpu.values():
-                    memory_used = metric.get('memory_used')
-                    memory_free = metric.pop('memory_free', None)
-                    if memory_used is not None and memory_free is not None:
-                        metric['memory_total'] = memory_used + memory_free
-
-                self._gpu_metrics_cache = list(metrics_by_gpu.values())
+                try:
+                    self._gpu_metrics_cache = self._query_gpu_metrics()
+                except Exception as e:
+                    logger.error(f"Failed to get DCGM metrics from Prometheus: {e}")
+                    self._gpu_metrics_cache = []
                 self._gpu_metrics_cache_time = time.monotonic()
+            return self._gpu_metrics_cache
+    
+    def _query_gpu_metrics(self) -> List[Dict]:
+        """向 Prometheus 查詢 DCGM 指標，失敗時拋出例外"""
+        query = (
+            '{__name__=~"DCGM_FI_DEV_(GPU_UTIL|MEM_COPY_UTIL|FB_USED|'
+            'FB_FREE|GPU_TEMP|POWER_USAGE)"}'
+        )
+        url = f"{settings.PROMETHEUS_URL.rstrip('/')}/api/v1/query?{urlencode({'query': query})}"
+        with urlopen(url, timeout=10) as response:
+            payload = json.load(response)
 
-            metrics = [
-                metric.copy()
-                for metric in self._gpu_metrics_cache
-                if metric['namespace'] == namespace and metric['pod_name'] == pod_name
-            ]
-            metrics.sort(key=lambda metric: metric['index'])
-            return metrics or None
-        except Exception as e:
-            logger.error(f"Failed to get DCGM metrics for {namespace}/{pod_name}: {e}")
-            return None
+        if payload.get('status') != 'success':
+            raise RuntimeError(f"Prometheus query failed: {payload}")
+
+        metrics_by_gpu: Dict[tuple, Dict] = {}
+        field_by_metric = {
+            'DCGM_FI_DEV_GPU_UTIL': 'utilization_gpu',
+            'DCGM_FI_DEV_MEM_COPY_UTIL': 'utilization_memory',
+            'DCGM_FI_DEV_FB_USED': 'memory_used',
+            'DCGM_FI_DEV_FB_FREE': 'memory_free',
+            'DCGM_FI_DEV_GPU_TEMP': 'temperature',
+            'DCGM_FI_DEV_POWER_USAGE': 'power_draw',
+        }
+
+        for result in payload.get('data', {}).get('result', []):
+            labels = result.get('metric', {})
+            metric_name = labels.get('__name__')
+            field_name = field_by_metric.get(metric_name)
+            exported_namespace = labels.get('exported_namespace')
+            exported_pod = labels.get('exported_pod')
+            gpu_index = labels.get('gpu')
+            if not field_name or not exported_namespace or not exported_pod or gpu_index is None:
+                continue
+
+            try:
+                value = float(result['value'][1])
+                index = int(gpu_index)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not math.isfinite(value):
+                continue
+            if field_name != 'power_draw':
+                value = round(value)
+
+            key = (exported_namespace, exported_pod, index)
+            metric = metrics_by_gpu.setdefault(key, {
+                'namespace': exported_namespace,
+                'pod_name': exported_pod,
+                'index': index,
+                'name': labels.get('modelName'),
+                'power_limit': None,
+            })
+            metric[field_name] = value
+
+        for metric in metrics_by_gpu.values():
+            memory_used = metric.get('memory_used')
+            memory_free = metric.pop('memory_free', None)
+            if memory_used is not None and memory_free is not None:
+                metric['memory_total'] = memory_used + memory_free
+
+        return list(metrics_by_gpu.values())
     
     def check_connection(self) -> bool:
         """
@@ -322,7 +363,7 @@ class KubernetesClient:
             bool: 連接是否正常
         """
         try:
-            self.core_v1.get_api_resources()
+            self.core_v1.get_api_resources(_request_timeout=self._timeout())
             return True
         except Exception as e:
             logger.error(f"Kubernetes API connection check failed: {e}")
