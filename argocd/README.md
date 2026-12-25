@@ -134,7 +134,8 @@ cgu-manifests/
 | `helm upgrade nvdp` | **`cgu-09-nvidia-device-plugin`** Application |
 | 叢集沒有 Kyverno 時用 helm 安裝 | **`kyverno`** Application |
 | 用 `env.ini` 的 QNAP IP 改寫 `cgu/security` 的 NFS 政策 | **`sim-patches.yaml`** 的 patch |
-| 用 `JWA_GPU_AFFINITY` 改寫 jupyter-web-app 的 GPU 選項 | **模擬環境不做**，用 git 裡的預設值 |
+| 用 `JWA_GPU_AFFINITY` 改寫 jupyter-web-app 的 GPU 選項 | `clusters/<叢集>.yaml` 的 `gpuAffinity`，格式相同；`gen.py` 用和 `apply.sh` 相同的程式產生 patch。模擬環境填 `null`，用 git 裡的預設值 |
+| 用 `APPLY_SKIP_NAMESPACES` 跳過 namespace | `clusters/<叢集>.yaml` 的 `skipNamespaces`，目前只支援 `pullimage`：不放進 Application，叢集上原有的物件不會被改 |
 | 用 env.ini 帳密 `kubectl patch cm qnap-config` | **`sim-patches.yaml`** 的 patch，模擬環境放假帳密 |
 | 用 env.ini 的 `LDAP_ADMIN_PASSWORD` 建立 Secret `ldap-admin`（`default`、`auth`） | **`sim-ldap-secret.sh`**（`install.sh` 在建立 root Application 前執行），密碼來自 `.sim-ldap-admin-password`；Secret 不在 git、沒有 Argo CD 追蹤標籤 |
 | `addqnap.py` | **不需要**，qnap-controller 會自動在每個 Profile namespace 建立 Secret `qnap` |
@@ -548,6 +549,13 @@ push 到 argocd-10-layers
   刪掉，改回原本的 Docker Hub 映像檔，然後 `python3 argocd/gen.py` 並 commit。
 - **第一次接上叢集**：`kubectl apply -f argocd/root-app.yaml`。之後 Argo CD 的設定都由 git 管理。
 - 模擬叢集在 NAT 後面，GitHub 的 webhook 打不進來，所以靠 Argo CD 輪詢，最多約 3 分鐘才會開始同步。
+
+**正式叢集要改由 Argo CD 管理時**，先建立 `clusters/<叢集>.yaml`，並確認這兩個值（漏掉任一個，`gen.py` 會直接停止）：
+
+- `gpuAffinity`：抄該叢集 `env.ini` 的 `JWA_GPU_AFFINITY`。填 `null` 會用 repo 的預設清單，接管後 Notebook 的 GPU 選單會變，
+  而 Argo CD 仍顯示 Synced，不會提醒（2026-12-25 在模擬叢集實測）。
+- `skipNamespaces`：抄該叢集的 `APPLY_SKIP_NAMESPACES`。刻意停用 pullimage 的叢集要填 `[pullimage]`，否則第一次同步會把它重新啟動。
+  要在**第一次同步前**填好；已經由 Argo CD 管理之後才加，原有物件會留著，但該層會顯示 OutOfSync（prune 是關的）。
 
 ### 11.1 GitHub Environments：正式叢集的 env.ini（`cgu-deploy.yml` 用）
 

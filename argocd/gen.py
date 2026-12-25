@@ -15,21 +15,28 @@ CI (.github/workflows/ci.yml) fails when out/ or root-app.yaml differ from what 
 The layers mirror example/kustomization.yaml one-to-one (verify.py checks that the union of all
 sources renders the same objects as `kustomize build example`, apart from the simulation patches).
 """
-import argparse, os, yaml
+import argparse, os, sys, yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # Per-cluster values (clusters/<name>.yaml); set by load_cluster() before anything is generated.
 CLUSTER_KEYS = ["name", "repo", "revision", "project", "projectDescription", "destinationServer",
-                "outDir", "rootApp", "patches", "images", "storage"]
+                "outDir", "rootApp", "patches", "images", "gpuAffinity", "skipNamespaces", "storage"]
 STORAGE_KEYS = ["nfsServer", "nfsPath", "sharedNamespace", "provisioner", "deployProvisioner"]
 REPO = REVISION = PROJECT = PROJECT_DESCRIPTION = DEST_SERVER = OUT_DIR = OUT = ROOT_APP = None
 NFS_SERVER = NFS_PATH = SHARED_NAMESPACE = NFS_DEPLOYMENT = DEPLOY_PROVISIONER = None
 PATCHES_FILE = IMAGES_FILE = None
+GPU_AFFINITY, SKIP_NAMESPACES = None, []
+
+# Namespaces a cluster may leave out (apply.sh: APPLY_SKIP_NAMESPACES) -> the source that holds only that namespace.
+SKIPPABLE = {"pullimage": "cgu/daemonset_watcher"}
+JWA_SOURCE = "apps/jupyter/jupyter-web-app/upstream/overlays/istio"
+JWA_SPAWNER = "../apps/jupyter/jupyter-web-app/upstream/base/configs/spawner_ui_config.yaml"
 
 def load_cluster(name):
     global REPO, REVISION, PROJECT, PROJECT_DESCRIPTION, DEST_SERVER, OUT_DIR, OUT, ROOT_APP
     global NFS_SERVER, NFS_PATH, SHARED_NAMESPACE, NFS_DEPLOYMENT, DEPLOY_PROVISIONER, PATCHES_FILE, IMAGES_FILE
+    global GPU_AFFINITY, SKIP_NAMESPACES
     path = os.path.join("clusters", f"{name}.yaml")
     if not os.path.exists(os.path.join(HERE, path)):
         have = sorted(f[:-5] for f in os.listdir(os.path.join(HERE, "clusters")) if f.endswith(".yaml"))
@@ -45,9 +52,29 @@ def load_cluster(name):
     OUT_DIR, ROOT_APP = c["outDir"], c["rootApp"]
     OUT = os.path.join(HERE, OUT_DIR)
     PATCHES_FILE, IMAGES_FILE = c["patches"], c["images"]
+    GPU_AFFINITY, SKIP_NAMESPACES = c["gpuAffinity"], c["skipNamespaces"]
+    if GPU_AFFINITY is not None and not (isinstance(GPU_AFFINITY, str) and GPU_AFFINITY.strip()):
+        raise SystemExit(f"clusters/{name}.yaml: gpuAffinity must be null or a string like JWA_GPU_AFFINITY in env.ini")
+    if not isinstance(SKIP_NAMESPACES, list) or set(SKIP_NAMESPACES) - set(SKIPPABLE):
+        raise SystemExit(f"clusters/{name}.yaml: skipNamespaces must be a list of: {', '.join(SKIPPABLE)}")
     s = c["storage"]
     NFS_SERVER, NFS_PATH, SHARED_NAMESPACE = s["nfsServer"], s["nfsPath"], s["sharedNamespace"]
     NFS_DEPLOYMENT, DEPLOY_PROVISIONER = s["provisioner"], s["deployProvisioner"]
+
+def jwa_gpu_patch():
+    """The GPU options of this cluster in the Notebook form, computed by the same code as apply.sh."""
+    sys.path.insert(0, os.path.dirname(HERE))
+    from preserve_live_state import apply_jwa_gpu_affinity, parse_jwa_gpu_affinity
+    try:
+        options = parse_jwa_gpu_affinity(GPU_AFFINITY)
+    except ValueError as e:
+        raise SystemExit(f"gpuAffinity: {e}")
+    cm = {"kind": "ConfigMap", "metadata": {"namespace": "kubeflow", "name": "jupyter-web-app-config-"},
+          "data": {"spawner_ui_config.yaml": read(JWA_SPAWNER)}}
+    apply_jwa_gpu_affinity([cm], options)
+    return json6902("ConfigMap", "jupyter-web-app-config", [
+        {"op": "replace", "path": "/data/spawner_ui_config.yaml", "value": cm["data"]["spawner_ui_config.yaml"]},
+    ], namespace="kubeflow")
 
 # example/kustomization.yaml `images:` (global there; given to every kustomize source here)
 IMAGES = [
@@ -236,6 +263,9 @@ def main():
     load_cluster(ap.parse_args().cluster)
     SIM_PATCHES = yaml.safe_load(read(PATCHES_FILE)) or {}
     SIM_IMAGES = yaml.safe_load(read(IMAGES_FILE)) or []
+    if GPU_AFFINITY:
+        SIM_PATCHES[JWA_SOURCE] = [jwa_gpu_patch()] + SIM_PATCHES.get(JWA_SOURCE, [])
+    skipped = {SKIPPABLE[n] for n in SKIP_NAMESPACES}
     os.makedirs(OUT, exist_ok=True)
     for f in os.listdir(OUT):
         os.remove(os.path.join(OUT, f))
@@ -271,6 +301,7 @@ def main():
 
     for wave, name, sources, extra in LAYERS:
         srcs = [src(*s) if isinstance(s, tuple) else src(s) for s in sources]
+        srcs = [s for s in srcs if s["path"] not in skipped]
         app = application(wave, name, srcs, extra)
         if name == "security":   # Kyverno fills in policy defaults; a server-side diff ignores them
             app["metadata"]["annotations"]["argocd.argoproj.io/compare-options"] = "ServerSideDiff=true"
