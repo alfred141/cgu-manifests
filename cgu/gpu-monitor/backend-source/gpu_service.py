@@ -65,16 +65,16 @@ class GPUService:
             if use_cache and cache_key in self.cache:
                 return self.cache[cache_key]
             # 排隊期間那次抓取失敗了：直接共用結果，不要每個人再各等一次逾時
-            failed_at, error = self._last_failure
-            if error is not None and failed_at >= started_waiting:
-                raise error
+            # 不要把例外存進區域變數：新的例外會經由 traceback 留住它，連續失敗時一個串一個，記憶體只增不減
+            if self._last_failure[1] is not None and self._last_failure[0] >= started_waiting:
+                raise self._last_failure[1]
+            # 鎖是先到先得，走到這裡時該共用的人都拿到了；先放掉上次失敗留住的資料再抓
+            self._last_failure = (0.0, None)
             try:
-                dashboard = await self._fetch_gpu_dashboard(cache_key)
+                return await self._fetch_gpu_dashboard(cache_key)
             except Exception as e:
                 self._last_failure = (time.monotonic(), e)
                 raise
-            self._last_failure = (0.0, None)
-            return dashboard
     
     async def _fetch_gpu_dashboard(self, cache_key: str) -> GPUDashboardResponse:
         """實際抓取並建構儀表板資料（呼叫端須持有 _build_lock）"""
