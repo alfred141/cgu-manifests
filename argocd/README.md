@@ -157,7 +157,7 @@ cgu-manifests/
 | **`sim-images.yaml`** | 模擬環境專用的映像檔覆寫，由 `images.yml` workflow 自動維護（格式：`原本的名稱=ghcr.io/...:tag`）。正式環境的 YAML 不受影響；`verify.py` 比對 `example/` 時會排除這些。 |
 | **`set-sim-image.py`** | 更新 `sim-images.yaml` 的小工具，workflow 用它寫入新 tag，也可以手動用來回滾。 |
 | **`sim-patches.yaml`** | **取代 env.ini**。以元件目錄分組，把指向正式環境的值換成模擬值，見第 6 節；另外做幾個模擬環境才需要的調整。 |
-| **`verify.py`** | 離線驗證，不需要連叢集。它照 Argo CD 的方式，把 image 和 patch 寫進每個來源的 kustomization 後 build，然後檢查三件事：<br>① 不含模擬 patch 時，所有層合起來和 `kustomize build example` 完全相同（600 個物件；兩個 helm chart 不在比對範圍）<br>② 逐一檢查每個 patch 都真的改到物件、每個映像檔覆寫都對得到映像檔；kustomize 遇到對不上的不會報錯<br>③ 最終輸出沒有任何正式環境位址<br>需要 kustomize v5.4.2，和 Argo CD 2.12 內建的版本相同。 |
+| **`verify.py`** | 離線驗證，不需要連叢集。它照 Argo CD 的方式，把 image 和 patch 寫進每個來源的 kustomization 後 build，然後檢查三件事：<br>① 不含模擬 patch 時，所有層合起來和 `kustomize build example` 完全相同（600 個物件；兩個 helm chart 不在比對範圍）<br>② 逐一檢查每個 patch 都真的改到物件、每個映像檔覆寫都對得到映像檔；kustomize 遇到對不上的不會報錯<br>③ 最終輸出沒有任何正式環境位址（只檢查模擬叢集）<br>其他叢集加 `--cluster <叢集>`；`gpuAffinity` 產生的 patch 和 `skipNamespaces` 跳過的來源會算進去。<br>需要 kustomize v5.4.2，和 Argo CD 2.12 內建的版本相同。 |
 | **`argocd-cm-patch.yaml`** | **取代 `preserve_live_state.py`**。Argo CD 的全域忽略規則，列出由叢集自己管理、不算差異的欄位：<br>• webhook 和 CRD 的 caBundle（cert-manager 注入）<br>• aggregated ClusterRole 的 rules（`ignoreAggregatedRoles` 只藏差異；另一條 ClusterRole 規則讓同步不會把 rules 清空）<br>• cert-manager 改寫的時間格式（`9600h` → `9600h0m0s`）<br>• K8s 1.26 自動補在 StatefulSet `volumeClaimTemplates` 的 `apiVersion/kind`<br>少了它，Argo CD 會一直顯示 OutOfSync。 |
 | **`install.sh`** | 一個指令部署：檢查叢集、模擬 NFS、套用 argocd-cm、建立 LDAP 管理員密碼 Secret（`sim-ldap-secret.sh`）、建立 root Application，等待各層 Healthy，最後執行 `sim-seed.sh`。見第 7 節。 |
 | **`sim-seed.sh`** | 建立測試資料：LDAP 帳號 `user` 和 `ou=Groups`。密碼存在 `.sim-user-password`（第一次執行時產生，不進 git）；LDAP 管理員密碼從 pod 讀取。見第 9 節。 |
@@ -176,6 +176,7 @@ cgu-manifests/
 | 元件目錄裡的內容（如 `cgu/groupshare/...`、`apps/jupyter/...`），包括新增 manifest 並寫進該目錄的 kustomization.yaml | 原本的檔案，push 到 `REVISION` 分支 | ✅ 會，UI 顯示 OutOfSync |
 | `example/kustomization.yaml` 本身（新增或移除元件、改 patch、改 image tag）、Kubeflow 升級改目錄名稱 | 原本的檔案，**`gen.py` 也要跟著改** | ❌ 不會，Application 沒有讀這個檔 |
 | 模擬環境的值 | `sim-patches.yaml` | 重新產生後才會生效 |
+| 設了 `gpuAffinity` 的叢集：`apps/jupyter/jupyter-web-app/upstream/base/configs/spawner_ui_config.yaml`（Notebook 映像清單、CPU／記憶體預設值） | 原本的檔案，**並重新產生該叢集** | ❌ 不會。產生的 patch 帶著整份檔案，沒重新產生就一直用舊的內容 |
 
 改完 `gen.py`、`sim-patches.yaml` 或 `sim-images.yaml` 後執行，再把 `argocd/` 一起 commit、push：
 
@@ -184,7 +185,11 @@ cd argocd
 python3 gen.py && python3 verify.py      # verify.py 要顯示 RESULT: OK
 ```
 
-push 之後 `cgu-root` 會自動套用新的 `out/`，各層 Application 再自動同步。忘了執行 `gen.py` 的話 CI 會失敗。
+兩個程式預設都是模擬叢集；其他叢集加 `--cluster <叢集>`。改了 `gen.py`、`example/` 或上表最後一列的檔案時，
+`clusters/` 裡的每個叢集都要重新產生。
+
+push 之後 `cgu-root` 會自動套用新的 `out/`，各層 Application 再自動同步。
+CI 會對 `clusters/` 裡的每個叢集執行 `gen.py` 和 `verify.py`，任何一個忘了重新產生就會失敗。
 
 ---
 
@@ -214,7 +219,7 @@ push 之後 `cgu-root` 會自動套用新的 `out/`，各層 Application 再自�
 模擬環境另外做的調整：
 - pod-killer Service 從 LoadBalancer 改成 ClusterIP。
 - 刪除 monitor v71 的 ServiceMonitor 和 PrometheusRule，因為沒有 Prometheus Operator 的 CRD。exporter 照常執行，只是沒有人抓。
-- `pullimage` 縮成 0，和正式環境 .6 相同。
+- `pullimage` 縮成 0，和正式環境 .4 相同（.6 是整個移除）。
 - 刪除兩個 openldap Ingress：沒有 ingress controller，主機名稱也只是 `*.example`。
 
 repo 有用到但沒有定義的 namespace `cgu` 和 `kf-storage`，由 Application 的 `CreateNamespace=true` 建立。
@@ -552,10 +557,12 @@ push 到 argocd-10-layers
 
 **正式叢集要改由 Argo CD 管理時**，先建立 `clusters/<叢集>.yaml`，並確認這兩個值（漏掉任一個，`gen.py` 會直接停止）：
 
-- `gpuAffinity`：抄該叢集 `env.ini` 的 `JWA_GPU_AFFINITY`。填 `null` 會用 repo 的預設清單，接管後 Notebook 的 GPU 選單會變，
+- `gpuAffinity`：抄該叢集 `env.ini` 的 `JWA_GPU_AFFINITY`，不含外層引號（含引號或反斜線時 `gen.py` 會停止）。填 `null` 或留白都會用 repo 的預設清單，接管後 Notebook 的 GPU 選單會變，
   而 Argo CD 仍顯示 Synced，不會提醒（2026-12-25 在模擬叢集實測）。
-- `skipNamespaces`：抄該叢集的 `APPLY_SKIP_NAMESPACES`。刻意停用 pullimage 的叢集要填 `[pullimage]`，否則第一次同步會把它重新啟動。
+- `skipNamespaces`：**以叢集目前的狀態為準，不要只抄 `env.ini`**（檢查指令見 [docs/README.md](../docs/README.md) 的 `APPLY_SKIP_NAMESPACES`）。
+  刻意停用 pullimage 的叢集要填 `[pullimage]`，否則第一次同步會把它重新啟動。2026-12-25 已知 .6（已移除）和 .4（縮成 0）都是。
   要在**第一次同步前**填好；已經由 Argo CD 管理之後才加，原有物件會留著，但該層會顯示 OutOfSync（prune 是關的）。
+  這時**不要**照第 5 節手動 prune 或刪除：會連 `pullimage` namespace 一起刪掉。
 
 ### 11.1 GitHub Environments：正式叢集的 env.ini（`cgu-deploy.yml` 用）
 
@@ -574,7 +581,7 @@ Variables 寫成 `env.ini`，跑完就刪掉。
 三個 Environment 也都還要新增 Secret `LDAP_ADMIN_PASSWORD`（見下表），沒有它 `apply.sh` 會直接停止。
 在這之前，正式環境仍是在各台 master 上手動執行 `./apply.sh`：每台 master 的 `env.ini` 都要先加上
 `LDAP_ADMIN_PASSWORD='<正式 LDAP 目前的密碼>'`（單引號，見 `env.ini.example`），各叢集原本的 `env.ini` 都還沒有這一行。
-三個 Environment 也還沒有 `JWA_GPU_AFFINITY` 和 `SECURITY_POLICY_ACTION`，執行前要先補（見下表）。
+三個 Environment 也還沒有 `JWA_GPU_AFFINITY` 和 `SECURITY_POLICY_ACTION`，`cgu-4` 還沒有 `APPLY_SKIP_NAMESPACES`，執行前要先補（見下表）。
 
 **哪些放 Secret、哪些放 Variable**
 
@@ -588,7 +595,7 @@ Variables 寫成 `env.ini`，跑完就刪掉。
 | `QNAP_MOUNT` | Variable | NFS 掛載路徑 | 同上 |
 | `QNAP_SHARED_NAMESPACE` | Variable | 共享區所在的 namespace | 同上 |
 | `QNAP_NFS_DEPLOYMENT` | Variable | NFS 部署方式 | 同上 |
-| `APPLY_SKIP_NAMESPACES` | Variable | apply.sh 要跳過的 namespace，只有 `cgu-6` 有 | 同上 |
+| `APPLY_SKIP_NAMESPACES` | Variable | apply.sh 要跳過的 namespace，目前只有 `cgu-6` 有。`cgu-4` 的 pullimage 也停用中（2026-12-25），執行前要先補上 | 同上 |
 | `JWA_GPU_AFFINITY` | Variable | 建立 Notebook 時可選的 GPU 型號，每個叢集不同。沒設定會用 repo 的預設清單，可能和該叢集的 GPU 不符 | 同上 |
 | `SECURITY_POLICY_ACTION` | Variable | Kyverno 安全政策的模式：`Enforce`（沒設定時的預設，違規直接擋下）或 `Audit`（只記錄）。既有叢集第一次執行請先設 `Audit`，看過 PolicyReport 再改 `Enforce`；其他值會讓 `apply.sh` 停止 | 新增 |
 

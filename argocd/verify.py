@@ -11,11 +11,17 @@ that source's kustomization (what Argo CD does), run `kustomize build`, then
      at least one source (kustomize silently ignores a patch or override whose target does not match).
      A failure names the object only, never the value: the CI log is public.
 
-  python3 verify.py <path to cgu-manifests clone>
+Both comparisons take the cluster file into account: the GPU patch generated from gpuAffinity counts as a
+cluster patch, and the objects of a source left out by skipNamespaces are not expected. Check 2 is for the
+simulation only (--cluster sim): other clusters are supposed to contain their own addresses.
+
+  python3 verify.py [--cluster NAME] [path to cgu-manifests clone]
 """
-import base64, binascii, copy, glob, ipaddress, os, re, shutil, subprocess, sys, tempfile, yaml
+import argparse, base64, binascii, copy, glob, ipaddress, os, re, shutil, subprocess, sys, tempfile, yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import gen
 # The only IPv4 addresses a simulation render may contain. An allowlist, so no production address has
 # to be written down here: the libvirt network, loopback and "any". Keep it exact (never 10.0.0.0/8).
 ALLOWED = [ipaddress.ip_network(n) for n in ("192.168.123.0/24", "127.0.0.0/8", "0.0.0.0/32")]
@@ -142,17 +148,25 @@ def image_matches(repo, path, images, i, patches):
     return any(PROBE in t for d in build(repo, path, images[:i] + [spec], patches) for t in strings(d))
 
 def main():
-    repo = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-    sim = yaml.safe_load(open(os.path.join(HERE, "sim-patches.yaml"))) or {}
-    sim_images = yaml.safe_load(open(os.path.join(HERE, "sim-images.yaml"))) or []
-    apps = [yaml.safe_load(open(f)) for f in sorted(glob.glob(os.path.join(HERE, "out", "*.yaml")))]
+    ap = argparse.ArgumentParser(description="check the generated Applications of one cluster offline")
+    ap.add_argument("--cluster", default="sim", help="clusters/<name>.yaml (default: sim)")
+    ap.add_argument("repo", nargs="?", default=os.path.join(HERE, ".."))
+    args = ap.parse_args()
+    repo = os.path.abspath(args.repo)
+    gen.load_cluster(args.cluster)
+    sim = gen.cluster_patches()          # "sim" below = the patches/images of this cluster
+    sim_images = yaml.safe_load(gen.read(gen.IMAGES_FILE)) or []
+    skipped = gen.skipped_sources()
+    apps = [yaml.safe_load(open(f)) for f in sorted(glob.glob(os.path.join(gen.OUT, "*.yaml")))]
     apps = [a for a in apps if a["kind"] == "Application" and "sources" in a["spec"]]
 
     plain, patched, owner = {}, {}, {}
     ok = True
     paths = {s["path"] for app in apps for s in app["spec"]["sources"]}
-    for path in sorted(set(sim) - paths):
-        print(f"ERROR: sim-patches.yaml has patches for {path}, which no Application uses"); ok = False
+    for path in sorted(paths & skipped):
+        print(f"ERROR: {path} is in an Application although skipNamespaces leaves it out"); ok = False
+    for path in sorted(set(sim) - paths - skipped):
+        print(f"ERROR: {gen.PATCHES_FILE} has patches for {path}, which no Application uses"); ok = False
     image_seen = {}      # image override -> it matched an image in some source
     for app in apps:
         for s in app["spec"]["sources"]:
@@ -185,6 +199,12 @@ def main():
 
     ex = subprocess.run(["kustomize", "build", os.path.join(repo, "example")], capture_output=True, text=True)
     example = {key(d): d for d in yaml.safe_load_all(ex.stdout) if d}
+    for path in sorted(skipped):
+        gone = {key(d) for d in build(repo, path, [], [])}
+        if not gone <= set(example):
+            print(f"ERROR: {path} renders objects that are not in example/"); ok = False
+        example = {k: d for k, d in example.items() if k not in gone}
+        print(f"skipNamespaces: {len(gone)} objects of {path} are not expected")
     missing, extra = set(example) - set(plain), set(plain) - set(example)
     def no_keep(d):      # the PVC protection annotation is an intended difference
         d = copy.deepcopy(d)
@@ -203,6 +223,10 @@ def main():
     if missing or extra or differ:
         ok = False
 
+    if args.cluster != "sim":
+        print("\naddress check: simulation only, skipped")
+        print("\nRESULT:", "OK" if ok else "FAILED")
+        sys.exit(0 if ok else 1)
     prod = {v for d in plain.values() for v in site_values(d) if v.strip("/ ")}
     if not prod:                 # nothing to look for = the check would pass without checking anything
         print("ERROR: no NFS server/path found in the unpatched render"); ok = False

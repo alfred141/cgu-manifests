@@ -10,7 +10,8 @@ built by CI) is carried by the Application itself (spec.sources[].kustomize.patc
   kubectl apply -f root-app.yaml   -> once: the root Application then syncs out/ from git
                                       (AppProject + the layer Applications, all auto-synced)
 
-CI (.github/workflows/ci.yml) fails when out/ or root-app.yaml differ from what gen.py writes.
+CI (.github/workflows/ci.yml) runs this for every clusters/*.yaml and fails when a committed outDir/ or rootApp
+differs from what gen.py writes.
 
 The layers mirror example/kustomization.yaml one-to-one (verify.py checks that the union of all
 sources renders the same objects as `kustomize build example`, apart from the simulation patches).
@@ -55,11 +56,24 @@ def load_cluster(name):
     GPU_AFFINITY, SKIP_NAMESPACES = c["gpuAffinity"], c["skipNamespaces"]
     if GPU_AFFINITY is not None and not (isinstance(GPU_AFFINITY, str) and GPU_AFFINITY.strip()):
         raise SystemExit(f"clusters/{name}.yaml: gpuAffinity must be null or a string like JWA_GPU_AFFINITY in env.ini")
+    if GPU_AFFINITY and set(GPU_AFFINITY) & set("'\"\\"):
+        raise SystemExit(f"clusters/{name}.yaml: gpuAffinity has a quote or backslash; copy the value as bash reads it from env.ini")
     if not isinstance(SKIP_NAMESPACES, list) or set(SKIP_NAMESPACES) - set(SKIPPABLE):
         raise SystemExit(f"clusters/{name}.yaml: skipNamespaces must be a list of: {', '.join(SKIPPABLE)}")
     s = c["storage"]
     NFS_SERVER, NFS_PATH, SHARED_NAMESPACE = s["nfsServer"], s["nfsPath"], s["sharedNamespace"]
     NFS_DEPLOYMENT, DEPLOY_PROVISIONER = s["provisioner"], s["deployProvisioner"]
+
+def cluster_patches():
+    """The cluster file's `patches`, plus the generated GPU patch: {source path: [patch, ...]}. Also used by verify.py."""
+    patches = yaml.safe_load(read(PATCHES_FILE)) or {}
+    if GPU_AFFINITY:
+        patches[JWA_SOURCE] = [jwa_gpu_patch()] + patches.get(JWA_SOURCE, [])
+    return patches
+
+def skipped_sources():
+    """Source paths left out because of skipNamespaces."""
+    return {SKIPPABLE[n] for n in SKIP_NAMESPACES}
 
 def jwa_gpu_patch():
     """The GPU options of this cluster in the Notebook form, computed by the same code as apply.sh."""
@@ -261,11 +275,9 @@ def main():
     ap = argparse.ArgumentParser(description="write the Argo CD objects for one cluster")
     ap.add_argument("--cluster", default="sim", help="clusters/<name>.yaml (default: sim)")
     load_cluster(ap.parse_args().cluster)
-    SIM_PATCHES = yaml.safe_load(read(PATCHES_FILE)) or {}
+    SIM_PATCHES = cluster_patches()
     SIM_IMAGES = yaml.safe_load(read(IMAGES_FILE)) or []
-    if GPU_AFFINITY:
-        SIM_PATCHES[JWA_SOURCE] = [jwa_gpu_patch()] + SIM_PATCHES.get(JWA_SOURCE, [])
-    skipped = {SKIPPABLE[n] for n in SKIP_NAMESPACES}
+    skipped = skipped_sources()
     os.makedirs(OUT, exist_ok=True)
     for f in os.listdir(OUT):
         os.remove(os.path.join(OUT, f))
