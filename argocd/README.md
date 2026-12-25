@@ -5,7 +5,10 @@
 Kyverno（`kyverno`），共 12 層；另外有一個模擬環境專用的 NFS 儲存。`apply.sh` 和 `example/` 照常可用，但這個分支也改了
 repo 原有的檔案（例如 `apply.sh`、LDAP 和 Dex 的 overlay、`env.ini*` 移出 git），合併前請看完整 diff，不要只看 `argocd/`。
 
-- Argo CD 版本：v2.12.13，是官方支援 K8s 1.26 的最後一版
+- Argo CD 版本：v2.12.13，是官方支援 K8s 1.26 的最後一版。**只用在模擬環境，不要拿來裝正式環境**：它受
+  [GHSA-9v9p-x54c-58gc](https://github.com/argoproj/argo-cd/security/advisories/GHSA-9v9p-x54c-58gc)（Critical）影響，
+  而且 2.x 沒有修正版。能改部署來源、或只有 Application `get` 權限的帳號，都可能在 repo-server 上執行指令。
+  已修正的版本是 3.3.15、3.4.10、3.5.4、3.6.0-rc2 以後；換版前要先確認對 K8s 1.26 的相容性並重測
 - 測試叢集：K8s 1.26.15，3 台 VM，詳見「測試環境」
 - Application 讀取的部署來源：`https://github.com/alfred141/cgu-manifests.git`，分支 `argocd-10-layers`，
   設定在 `clusters/sim.yaml` 的 `repo` / `revision`
