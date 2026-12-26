@@ -188,6 +188,15 @@ if ! kubectl get crd clusterpolicies.kyverno.io >/dev/null 2>&1; then
     --set admissionController.replicas=2 \
     --wait --timeout 10m || { echo "Kyverno install failed; stopped before deploying."; exit 1; }
 fi
+# An install interrupted after its CRDs but before its Deployment is not repaired by a rerun: say how.
+if KYVERNO_ERR=$(kubectl -n kyverno get deploy kyverno-admission-controller 2>&1 >/dev/null); then :; else
+  case "$KYVERNO_ERR" in *"(NotFound)"*)
+    echo "Kyverno's CRDs exist, but Deployment kyverno/kyverno-admission-controller does not; stopped before deploying."
+    echo "If an earlier FIRST install was interrupted: helm -n kyverno uninstall kyverno --no-hooks, then run apply.sh again."
+    echo "Do not do that on a cluster in use: it removes the Kyverno CRDs and every policy with them."
+    exit 1 ;;
+  esac
+fi
 KYVERNO_REPLICAS=$(kubectl -n kyverno get deploy kyverno-admission-controller -o jsonpath='{.spec.replicas}' 2>/dev/null)
 if [ -n "$KYVERNO_REPLICAS" ] && [ "$KYVERNO_REPLICAS" -lt 2 ]; then
   kubectl -n kyverno scale deploy/kyverno-admission-controller --replicas=2

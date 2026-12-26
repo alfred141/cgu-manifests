@@ -80,14 +80,16 @@ spec:
           fi
           if ! kubectl -n "$NS" get secret "$TRUST_SECRET" >/dev/null 2>&1; then
             kubectl -n "$NS" get secret "$CA_SECRET" -o jsonpath='{.data.tls\.crt}' | base64 -d > "$work/trust.crt"
+            if [ ! -s "$work/trust.crt" ]; then echo "cannot read the CA from Secret $NS/$CA_SECRET"; exit 1; fi
             legacy="$(kubectl -n "$NS" get secret "$LEGACY_TLS_SECRET" -o jsonpath='{.data.ca\.crt}' 2>/dev/null | base64 -d 2>/dev/null || true)"
             if [ -n "$legacy" ]; then printf '%s\n' "$legacy" >> "$work/trust.crt"; fi
             echo "creating public trust Secret $NS/$TRUST_SECRET"
             kubectl -n "$NS" create secret generic "$TRUST_SECRET" --from-file=ca.crt="$work/trust.crt"
-            kubectl -n "$NS" annotate secret "$TRUST_SECRET" cert-manager.io/allow-direct-injection=true --overwrite
           else
             echo "$NS/$TRUST_SECRET exists, kept"
           fi
+          # Outside the block above: a failed first try may have created the Secret without the annotation.
+          kubectl -n "$NS" annotate secret "$TRUST_SECRET" cert-manager.io/allow-direct-injection=true --overwrite
           rm -rf "$work"
         securityContext:
           runAsNonRoot: true

@@ -81,7 +81,7 @@ python -m py_compile controller/app.py controller/parser.py webhook/app.py webho
 
 ## 部署
 
-正式環境由 cgu-manifests 的 `apply.sh` 部署，它會依序執行 `scripts/bootstrap.sh nfs`、整體 kustomize、`scripts/bootstrap.sh webhook` 與 `scripts/check.sh`。只更新 GroupShare 時：
+正式環境由 cgu-manifests 的 `apply.sh` 部署，它會依序執行 `scripts/bootstrap.sh nfs`、`secrets`、`vwc`、整體 kustomize、`scripts/bootstrap.sh webhook` 與 `scripts/check.sh`。只更新 GroupShare 時：
 
 ```bash
 bash groupshare/scripts/export-to-cgu-manifests.sh /path/to/cgu-manifests   # 先同步程式與 manifest
