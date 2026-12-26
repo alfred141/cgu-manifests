@@ -107,7 +107,7 @@ cgu/monitor:
     metadata: {name: ignored}
 
 # SIM-ONLY: pullimage pre-pulls every notebook image (10, many multi-GB) onto every node.
-# Production .4 (scaled to 0) and .6 (removed) do not run it either. Scale up to try it.
+# Production .4 (scaled to 0) and .6 (removed) do not run it either. Do not scale it up while the image is V1.0.0 (cgu/daemonset_watcher/README.md).
 cgu/daemonset_watcher:
 - target: {group: apps, kind: Deployment, name: pullimage, namespace: pullimage}
   patch: |-

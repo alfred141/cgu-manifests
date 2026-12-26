@@ -56,6 +56,13 @@ kubectl get daemonset,job -A | grep -i pull
 ## 注意事項
 
 - **節點磁碟與網路**：啟用後每個節點都會拉全部 Notebook 映像，請先確認節點磁碟空間，並避開上課或尖峰時段。
+- **刻意停用（份數縮成 0）的叢集要設 `APPLY_SKIP_NAMESPACES=pullimage`**：沒設的話，`apply.sh` 會在套用前停止並說明做法，不會把它重新啟動。
+  設定漏寫、拼錯，或讀不到 Deployment（連線、權限錯誤）時也會停止。
+- **目前不要啟動 pullimage**：repo 和已停用的叢集都還是有問題的舊版 `V1.0.0`，會反覆刪除並重建 Job。直接 `scale --replicas=1` 就會啟動它，
+  而且跳過期間叢集上的 Deployment 不會跟著 repo 更新。等 `deployment.yaml` 換成 `V1.0.1` 以後的版本，
+  再從 `APPLY_SKIP_NAMESPACES` 拿掉 pullimage，執行 `APPLY_START_PULLIMAGE=1 bash apply.sh`。在那之前這個指令會停止，不做任何變更。
+- **整個移除的叢集一定要設 `APPLY_SKIP_NAMESPACES=pullimage`**：查不到 Deployment，和全新叢集看起來一樣，`apply.sh` 不會停，會重新安裝。
+  模擬叢集也一樣：只有用 Argo CD 安裝時份數才是 0（`argocd/sim-patches.yaml`）；直接用 `apply.sh` 安裝時，第一次就要設，否則會啟動。
 - **`APPLY_SKIP_NAMESPACES` 只擋得住 namespace 內的資源**（依 `preserve_live_state.py` 的判斷式）：
   `ClusterRole/pullimage-role` 與 `ClusterRoleBinding/pullimage-binding` 沒有 namespace，在 .6 仍然會被套用，只是沒有 Pod 使用。
 - **叢集層級的建立／刪除權限**：`pullimage-sa` 可以在任何 namespace 建立與刪除 Deployment、DaemonSet、Job，範圍比實際需要大。

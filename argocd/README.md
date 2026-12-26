@@ -564,7 +564,7 @@ push 到 argocd-10-layers
   而 Argo CD 仍顯示 Synced，不會提醒（2026-12-25 在模擬叢集實測）。
 - `skipNamespaces`：**以叢集目前的狀態為準，不要只抄 `env.ini`**（檢查指令見 [docs/README.md](../docs/README.md) 的 `APPLY_SKIP_NAMESPACES`）。
   刻意停用 pullimage 的叢集要填 `[pullimage]`，否則第一次同步會把它重新啟動。2026-12-25 已知 .6（已移除）和 .4（縮成 0）都是。
-  要在**第一次同步前**填好；已經由 Argo CD 管理之後才加，原有物件會留著，但該層會顯示 OutOfSync（prune 是關的）。
+  要在**第一次同步前**填好；已經由 Argo CD 管理之後才加，原有物件會留著，**已在執行的 pullimage 也會繼續執行，要另外 scale 成 0**；該層會顯示 OutOfSync（prune 是關的），這是預期的。
   這時**不要**照第 5 節手動 prune 或刪除：會連 `pullimage` namespace 一起刪掉。
 
 ### 11.1 GitHub Environments：正式叢集的 env.ini（`cgu-deploy.yml` 用）

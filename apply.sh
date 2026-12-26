@@ -92,6 +92,34 @@ check_ldap_password_unchanged() {
 }
 check_ldap_password_unchanged || exit 1
 
+# pullimage scaled to 0 on the cluster = stopped on purpose; the manifest says 1, so this script would start it again.
+# A missing Deployment is not an error: that is also what a new cluster looks like.
+check_pullimage_not_restarted() {
+  local out err errfile rc=0
+  case ",${APPLY_SKIP_NAMESPACES// /}," in *,pullimage,*) return 0 ;; esac
+  if [ "${APPLY_START_PULLIMAGE:-}" = 1 ]; then
+    # V1.0.0 deletes and recreates its Jobs in a loop; starting it on purpose is never right.
+    grep -q 'image: .*/pullimage:V1\.0\.0 *$' cgu/daemonset_watcher/deployment.yaml || return 0
+    echo "APPLY_START_PULLIMAGE=1, but cgu/daemonset_watcher/deployment.yaml still has the faulty V1.0.0. Nothing was changed."
+    return 1
+  fi
+  errfile="$(mktemp)" || return 1   # kept apart: kubectl can print warnings although it succeeds
+  out="$(kubectl -n pullimage get deploy pullimage -o jsonpath='{.spec.replicas}' 2>"$errfile")" || rc=$?
+  err="$(cat "$errfile")"; rm -f "$errfile"
+  if [ "$rc" -ne 0 ]; then
+    case "$err" in *"(NotFound)"*) return 0 ;; esac
+    echo "Cannot check whether pullimage is stopped on this cluster: $err"
+    echo "Nothing was changed."
+    return 1
+  fi
+  [ "$out" = 0 ] || return 0
+  echo "pullimage is scaled to 0 on this cluster, and apply.sh would start it again. Nothing was changed."
+  echo "To keep it stopped: set APPLY_SKIP_NAMESPACES=pullimage in env.ini (comma-separated if there are others)."
+  echo "Do not just scale it up: V1.0.0 is faulty. How to start a newer version: cgu/daemonset_watcher/README.md."
+  return 1
+}
+check_pullimage_not_restarted || exit 1
+
 escape_sed_replacement() {
   # Escape replacement text for sed: & and backslash, plus | because the seds below use it as delimiter.
   printf '%s' "$1" | sed -e 's/[&\\|]/\\&/g'

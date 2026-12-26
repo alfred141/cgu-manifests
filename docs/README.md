@@ -127,7 +127,7 @@
       |---|---|
       | `LDAP_ADMIN_PASSWORD` | `'<正式 LDAP 目前的密碼>'`（單引號）。原本的 `env.ini` 都沒有這一行，沒加的話 `apply.sh` 會直接停止，不會改到任何東西 |
       | `JWA_GPU_AFFINITY` | 該叢集建立 Notebook 時可選的 GPU。值在 commit `81559a2b` 的 `env.ini.4`、`env.ini.6`、`env.ini.25`，例如 .4 用 `git grep -h '^JWA_GPU_AFFINITY=' 81559a2b -- env.ini.4` 取出那一行（不要列出整個檔案，裡面有密碼）。更早的版本（例如 `b2ac315`）沒有這個鍵；沒設定會用 repo 的預設清單，可能和該叢集的 GPU 不符 |
-      | `APPLY_SKIP_NAMESPACES` | 刻意停用 pullimage 的叢集要設 `pullimage`，否則 `apply.sh` 會把它重新啟動。2026-12-25 已知 .6（已移除）和 .4（縮成 0）都要設。執行前先看：`kubectl -n pullimage get deploy pullimage`。`READY` 右邊的數字是 `0`（`0/0`）就是停用中；顯示 `NotFound` 是已移除，`apply.sh` 會重新安裝並啟動；`0/1` 不是停用，是 Pod 還沒起來。`=` 兩側和逗號後面不能有空格，否則設定會被忽略。確認讀到的值：`( source ./env.ini; echo "[$APPLY_SKIP_NAMESPACES]" )` 要顯示 `[pullimage]` |
+      | `APPLY_SKIP_NAMESPACES` | 刻意停用 pullimage 的叢集要設 `pullimage`。沒設時，份數是 0 的叢集 `apply.sh` 會停止、不做任何變更。2026-12-25 已知 .6（已移除）和 .4（縮成 0）都要設。執行前先看：`kubectl -n pullimage get deploy pullimage`。`READY` 右邊的數字是 `0`（`0/0`）就是停用中；顯示 `NotFound` 是已移除，`apply.sh` 會重新安裝並啟動；`0/1` 不是停用，是 Pod 還沒起來。`=` 兩側和逗號後面不能有空格，否則設定會被忽略。確認讀到的值：`( source ./env.ini; echo "[$APPLY_SKIP_NAMESPACES]" )` 要顯示 `[pullimage]`。跳過期間叢集上仍是有問題的舊映像 V1.0.0，**不要直接 `scale --replicas=1`**，見 [cgu/daemonset_watcher](../cgu/daemonset_watcher/README.md) |
       | `SECURITY_POLICY_ACTION` | 還沒有套用安全政策的叢集（`kubectl get clusterpolicy` 沒有 `kubeflow-profile-baseline` 等政策），第一次**一定要設 `Audit`**（只記錄）。沒設定就是 `Enforce`，不符合政策的新 Pod 會立刻被擋下 |
 1. 在每個 GitHub Environment 新增 Secret `LDAP_ADMIN_PASSWORD`，值是**正式 LDAP 目前的密碼**。填錯不會改到 LDAP 本身，
    但 Dex 登入、ltb 會失敗，新的 PVC 初始化出來的 replica 也無法和其他台複寫。所以 `apply.sh` 會先和叢集上的
