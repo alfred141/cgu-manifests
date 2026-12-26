@@ -96,7 +96,8 @@ check_ldap_password_unchanged || exit 1
 # A missing Deployment is not an error: that is also what a new cluster looks like.
 check_pullimage_not_restarted() {
   local out err errfile rc=0
-  case ",${APPLY_SKIP_NAMESPACES// /}," in *,pullimage,*) return 0 ;; esac
+  # Same rule as preserve_live_state.py: blanks around a name do not count, blanks inside one do.
+  if [[ ",$APPLY_SKIP_NAMESPACES," =~ ,[[:space:]]*pullimage[[:space:]]*, ]]; then return 0; fi
   if [ "${APPLY_START_PULLIMAGE:-}" = 1 ]; then
     # V1.0.0 deletes and recreates its Jobs in a loop; starting it on purpose is never right.
     grep -q 'image: .*/pullimage:V1\.0\.0 *$' cgu/daemonset_watcher/deployment.yaml || return 0

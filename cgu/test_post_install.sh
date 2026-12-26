@@ -145,7 +145,7 @@ scenario "a rollout finishes just after the deadline" $EXISTING rollout-late; ch
 ok "exit 0" rc_is 0; ok "says ok" said 'sidecars: ok'
 scenario "second sidecar list not readable" $EXISTING second-list-error; check sidecars
 ok "exit 1" rc_is 1; ok "says cannot check" eval "said 'cannot check' && not said 'sidecars: ok'"
-scenario "main apply always fails" $EXISTING main-apply-fails; apply
+scenario "main apply always fails" $EXISTING injected main-apply-fails; apply
 ok "exit 1" rc_is 1; ok "does not claim that the manifests are applied" eval "said 'after 15 attempts' && not said 'manifests'"
 scenario "webhook and another step fail" $EXISTING webhook-fails; apply
 ok "exit 1" rc_is 1; ok "names both" said 'Steps that failed: groupshare-webhook istio-sidecar-check'
@@ -162,7 +162,7 @@ ok "exit 1" rc_is 1; ok "stops before the main apply" not called MAIN-APPLY
 scenario "CA not readable" ca-unreadable; apply
 ok "exit 1" rc_is 1; ok "creates no empty trust Secret" not called 'create secret generic groupshare-webhook-trust'
 scenario "Kyverno install was interrupted" no-kyverno; apply
-ok "exit 1" rc_is 1; ok "tells how to repair" said 'uninstall kyverno --no-hooks'; ok "stops before the main apply" not called MAIN-APPLY
+ok "exit 1" rc_is 1; ok "tells how to repair" said 'uninstall kyverno --no-hooks'; ok "stops at once" not called 'MAIN-APPLY|rollout status deploy/kyverno'
 scenario "skipped namespaces"; export APPLY_SKIP_NAMESPACES="other, kubeflow"
 check sidecars; ok "exit 0" rc_is 0; unset APPLY_SKIP_NAMESPACES
 
@@ -179,7 +179,7 @@ for v in V1.0.0 V1.0.1; do sed -i "s#/pullimage:.*#/pullimage:$v#" "$PULL"
 scenario "pullimage is started on purpose, the repo has $v" $EXISTING injected pullimage-0; APPLY_START_PULLIMAGE=1 apply
 if [ $v = V1.0.0 ]; then ok "exit 1" rc_is 1; ok "changes nothing" not called "$UNTOUCHED"; ok "says why" said 'still has the faulty V1.0.0'
 else ok "exit 0" rc_is 0; ok "applies" called MAIN-APPLY; fi; done; cp "$TMP/pull.keep" "$PULL"
-for setting in APPLY_SKIP_NAMESPACES=pullimage-old APPLY_START_PULLIMAGE=0; do scenario "pullimage was scaled to 0, $setting" $EXISTING injected pullimage-0
+for setting in APPLY_SKIP_NAMESPACES=pullimage-old 'APPLY_SKIP_NAMESPACES="pull image"' APPLY_START_PULLIMAGE=0; do scenario "pullimage was scaled to 0, $setting" $EXISTING injected pullimage-0
 cp "$TMP/repo/env.ini" "$TMP/env.keep"; echo "$setting" >> "$TMP/repo/env.ini"; apply; cp "$TMP/env.keep" "$TMP/repo/env.ini"
 ok "exit 1" rc_is 1; ok "changes nothing, says why" eval '! called "$UNTOUCHED" && said "is scaled to 0 on this cluster"'; done
 scenario "pullimage lookup: no such host" $EXISTING injected pullimage-no-host; apply; ok "exit 1" rc_is 1; ok "changes nothing" not called "$UNTOUCHED"
@@ -187,6 +187,9 @@ scenario "pullimage lookup is forbidden" $EXISTING injected pullimage-forbidden;
 ok "exit 1" rc_is 1; ok "changes nothing" not called "$UNTOUCHED"
 scenario "pullimage was scaled to 0 and is skipped" $EXISTING injected pullimage-0
 cp "$TMP/repo/env.ini" "$TMP/env.keep"; echo 'APPLY_SKIP_NAMESPACES="other, pullimage"' >> "$TMP/repo/env.ini"; apply; cp "$TMP/env.keep" "$TMP/repo/env.ini"
+ok "exit 0" rc_is 0; ok "applies" called MAIN-APPLY
+scenario "pullimage is skipped, env.ini has Windows line ends" $EXISTING injected pullimage-0
+cp "$TMP/repo/env.ini" "$TMP/env.keep"; printf 'APPLY_SKIP_NAMESPACES=pullimage\r\n' >> "$TMP/repo/env.ini"; apply; cp "$TMP/env.keep" "$TMP/repo/env.ini"
 ok "exit 0" rc_is 0; ok "applies" called MAIN-APPLY
 scenario "pullimage is running" $EXISTING injected pullimage-1; apply; ok "exit 0" rc_is 0; ok "applies" called MAIN-APPLY
 scenario "pullimage lookup fails (API error)" $EXISTING injected pullimage-api-down; apply
