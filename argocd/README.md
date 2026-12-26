@@ -145,6 +145,7 @@ cgu-manifests/
 | `bootstrap.sh nfs` | **部署前手動做一次**，模擬環境用 `sim-nfs.sh` |
 | `bootstrap.sh secrets` | **自動**：`cgu-08` 的 PreSync hook（`bootstrap/groupshare-ca/`）在叢集內產生，CA 私鑰不進 Git |
 | `bootstrap.sh vwc` / `webhook`、`check.sh` | **不需要**，改看 Argo CD 的 health 狀態 |
+| `cgu/post_install_check.sh`（缺 Istio sidecar 的 Pod） | **Argo CD 不會做**，health 也看不出來。首次安裝後手動執行 `bash cgu/post_install_check.sh sidecars`（唯讀） |
 | istio-ingressgateway 設定 externalIP | **模擬環境不做**，改用 port-forward，見第 8 節 |
 
 ---

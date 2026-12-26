@@ -258,7 +258,7 @@ post_step() {   # post_step <name> <command...>
   "$@" || { echo "apply.sh: step '$name' failed"; POST_FAILED+=("$name"); }
 }
 post_step ingress-externalIPs kubectl patch svc -n istio-system istio-ingressgateway -p "{\"spec\":{\"externalIPs\":[\"${MASTER_IP}\"]}}"
-bash cgu/groupshare/scripts/bootstrap.sh webhook || GROUPSHARE_RC=1
+bash cgu/groupshare/scripts/bootstrap.sh webhook || { GROUPSHARE_RC=1; POST_FAILED+=("groupshare-webhook"); }
 # kubectl patch svc -n istio-system istio-ingressgateway -p '{"spec":{"type":"ClusterIP"}}'
 # --overwrite: without it a second run fails with "already has taint".
 post_step control-plane-taint kubectl taint nodes "$(hostname -s)" node-role.kubernetes.io/control-plane:NoSchedule --overwrite
@@ -289,18 +289,23 @@ patch_qnap_config() {
 post_step qnap-config patch_qnap_config
 post_step addqnap python3 addqnap.py
 
+# Say it before the checks: a failed check must not look like a failed deployment.
+if [ "$APPLY_RC" -eq 0 ]; then echo "All manifests are applied. The checks below only read; they change nothing."; fi
 # Post-deploy GroupShare / NamespaceShare verification (read-only).
 post_step groupshare-check bash cgu/groupshare/scripts/check.sh env.ini
+# Read-only: Deployments with a Pod that lacks the Istio sidecar.
+post_step istio-sidecar-check bash cgu/post_install_check.sh sidecars
 RC=0
 if [ "$APPLY_RC" -ne 0 ]; then
   echo "Some resources could not be applied after 15 attempts; see the kubectl errors above."
   RC=1
 fi
 if [ "$GROUPSHARE_RC" -ne 0 ]; then
-  echo "GroupShare webhook is not ready (see bootstrap output above); Notebook create/update is blocked until it is."
+  echo "The GroupShare webhook step failed (see the bootstrap output above). If the webhook is not ready, Notebook create/update is blocked until it is."
   RC=1
 fi
 if [ "${#POST_FAILED[@]}" -gt 0 ]; then
+  if [ "$APPLY_RC" -eq 0 ]; then echo "The manifests themselves are applied; only the steps named here need attention (see their messages above)."; fi
   echo "Steps that failed: ${POST_FAILED[*]}"
   RC=1
 fi
