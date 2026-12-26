@@ -34,6 +34,9 @@ jobs:
           kustomize version
           python -m pip install --quiet pyyaml
 
+      - name: apply.sh 首次安裝與停止條件的離線測試
+        run: bash cgu/test_post_install.sh
+
       - name: kustomize build example
         run: kustomize build example > /dev/null
 
