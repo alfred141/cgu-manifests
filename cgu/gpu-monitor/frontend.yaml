@@ -9,7 +9,8 @@ metadata:
 data:
   default.conf: |
     server {
-        listen 80;
+        # 以一般使用者執行：containerd 預設不准監聽 1024 以下的埠（Docker 會放行）
+        listen 8080;
         server_name localhost;
         root /usr/share/nginx/html;
         index index.html;
@@ -119,7 +120,7 @@ spec:
           timeoutSeconds: 3
         name: frontend
         ports:
-        - containerPort: 80
+        - containerPort: 8080
           name: http
           protocol: TCP
         readinessProbe:
