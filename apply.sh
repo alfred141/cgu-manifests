@@ -18,8 +18,13 @@ if [ -d env.ini ] || [ ! -r env.ini ]; then
 	echo "$PWD/env.ini is a directory or not readable by $(id -un); nothing was changed."
 	exit 1
 fi
+# A Windows editor ends lines with CR LF, and the CR would become part of every IP and password.
+if grep -q $'\r$' env.ini; then
+	echo "env.ini has Windows (CRLF) line endings; nothing was changed. Fix: sed -i --follow-symlinks 's/\r\$//' env.ini"
+	exit 1
+fi
 # With "./": a bare "source env.ini" looks in PATH before the current directory.
-source ./env.ini
+source ./env.ini || { echo "env.ini cannot be read as shell settings (see the error above); nothing was changed."; exit 1; }
 # Optional: comma-separated namespaces this cluster does not run (see preserve_live_state.py).
 export APPLY_SKIP_NAMESPACES
 # Optional: comma-separated GPU affinity options for jupyter-web-app spawner_ui_config.yaml
@@ -127,7 +132,7 @@ check_pullimage_not_restarted() {
   [ "$out" = 0 ] || return 0
   echo "pullimage is scaled to 0 on this cluster, and apply.sh would start it again. Nothing was changed."
   echo "To keep it stopped: set APPLY_SKIP_NAMESPACES=pullimage in env.ini (comma-separated if there are others)."
-  echo "Do not just scale it up: V1.0.0 is faulty. How to start a newer version: cgu/daemonset_watcher/README.md."
+  echo "Do not just scale it up: the Deployment on the cluster may still be the faulty V1.0.0. How to start a newer version: cgu/daemonset_watcher/README.md."
   return 1
 }
 check_pullimage_not_restarted || exit 1

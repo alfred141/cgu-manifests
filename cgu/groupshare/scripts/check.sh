@@ -8,9 +8,14 @@ if [ -d "$ENV_FILE" ] || [ ! -r "$ENV_FILE" ]; then
   echo "請在 cgu-manifests 目錄執行；新叢集先 cp env.ini.example env.ini && chmod 600 env.ini，再填好該叢集的值。"
   exit 1
 fi
+# Windows 編輯器存的檔每行結尾多一個 CR，會變成 IP、路徑的一部分
+if grep -q $'\r$' "$ENV_FILE"; then
+  echo "$ENV_FILE 是 Windows（CRLF）換行格式，無法檢查。修正：sed -i --follow-symlinks 's/\r\$//' $ENV_FILE"
+  exit 1
+fi
 # 檔名不含 / 時，source 會先找 PATH 再找目前目錄，所以補上 ./
 case "$ENV_FILE" in */*) ;; *) ENV_FILE="./$ENV_FILE" ;; esac
-source "$ENV_FILE" || exit 1
+source "$ENV_FILE" || { echo "$ENV_FILE 有語法錯誤（見上面的訊息），無法檢查。"; exit 1; }
 if [ -z "$QNAP_IP" ] || [ -z "$QNAP_MOUNT" ] || [ -z "$QNAP_SHARED_NAMESPACE" ]; then
   echo "$ENV_FILE 沒有設定 QNAP_IP、QNAP_MOUNT 或 QNAP_SHARED_NAMESPACE，無法檢查。"
   exit 1

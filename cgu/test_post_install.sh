@@ -1,7 +1,7 @@
 #!/bin/bash
 # Offline tests for apply.sh on new / interrupted / existing clusters: GroupShare CA order, Kyverno,
-# pullimage and the Istio sidecar check; and for a missing, unreadable or unfilled env.ini (also qnap.sh,
-# addqnap.py, check.sh). No cluster needed: kubectl, helm, kustomize and mount are stub functions, and
+# pullimage and the Istio sidecar check; and for a missing, unreadable, unfilled or broken env.ini (also
+# qnap.sh, addqnap.py, check.sh). No cluster needed: kubectl, helm, kustomize and mount are stub functions, and
 # apply.sh runs in a temporary copy of the files it touches.   Usage: bash cgu/test_post_install.sh
 set -u
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -191,12 +191,12 @@ cp "$TMP/repo/env.ini" "$TMP/env.keep"; echo 'APPLY_SKIP_NAMESPACES="other, pull
 ok "exit 0" rc_is 0; ok "applies" called MAIN-APPLY
 scenario "pullimage is skipped, env.ini has Windows line ends" $EXISTING injected pullimage-0
 cp "$TMP/repo/env.ini" "$TMP/env.keep"; printf 'APPLY_SKIP_NAMESPACES=pullimage\r\n' >> "$TMP/repo/env.ini"; apply; cp "$TMP/env.keep" "$TMP/repo/env.ini"
-ok "exit 0" rc_is 0; ok "applies" called MAIN-APPLY
+ok "exit 1" rc_is 1; ok "changes nothing, says why" eval '[ ! -e "$S/calls" ] && said "Windows (CRLF) line endings"'
 scenario "pullimage is running" $EXISTING injected pullimage-1; apply; ok "exit 0" rc_is 0; ok "applies" called MAIN-APPLY
 scenario "pullimage lookup fails (API error)" $EXISTING injected pullimage-api-down; apply
 ok "exit 1" rc_is 1; ok "changes nothing" not called "$UNTOUCHED"
 
-# env.ini missing / a directory / not readable / still the template: every script that reads it stops before its first
+# env.ini missing / a directory / not readable / still the template / CRLF / a syntax error: every script that reads it stops before its first
 # kubectl call. In its own directory, with the real addqnap.py and check.sh. addqnap.py runs without PATH: it starts
 # kubectl through sh, which may not know the stub function and would find the real one.
 ENVT="$TMP/envtest"; mkdir -p "$ENVT"; cp "$REPO"/{apply.sh,qnap.sh,addqnap.py,cgu/groupshare/scripts/check.sh} "$ENVT"
@@ -217,6 +217,17 @@ for script in apply.sh qnap.sh addqnap.py check.sh; do
   fi
   cp "$REPO/env.ini.example" "$ENVT/env.ini"
   scenario "$script, env.ini is the unfilled template"; run $script; ok "stops before kubectl" stops; ok "names a missing setting" grep -qE 'MASTER_IP|QNAP_IP' "$S/out"
+done
+# addqnap.py is not in this list: it strips each value, and it does not run env.ini as shell.
+for script in apply.sh qnap.sh check.sh; do
+  for from in "$TMP/repo/env.ini" "$REPO/env.ini.example"; do
+    sed 's/$/\r/' "$from" > "$ENVT/env.ini"
+    scenario "$script, ${from##*/} with Windows line ends"; run $script; ok "stops before kubectl" stops; ok "says why" said 'CRLF'
+  done
+  ( cd "$ENVT" && cp "$TMP/repo/env.ini" env.ini && sed -i 's/$/\r/' env.ini && eval "$(bash $script | grep -o "sed -i .*")" )
+  ok "the printed command repairs the file" cmp -s "$TMP/repo/env.ini" "$ENVT/env.ini"
+  echo "QNAP_MOUNT='/share" >> "$ENVT/env.ini"
+  scenario "$script, a quote in env.ini is not closed"; run $script; ok "stops before kubectl" stops
 done
 sed 's/^QNAP_PASSWORD=.*/QNAP_PASSWORD=/' "$TMP/repo/env.ini" > "$ENVT/env.ini"
 scenario "qnap.sh, no QNAP password"; run qnap.sh; ok "stops before kubectl" stops
