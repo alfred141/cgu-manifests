@@ -52,7 +52,7 @@
   - `notebook-template-groupshare.yaml`: 舊版標籤式範例模板，不在 kustomization 內
 
 - `scripts/`
-  - `bootstrap.sh nfs|webhook`: kustomize 無法表達的前置作業（NFS 根目錄、webhook CA 與 trust Secret）；可重複執行，不覆蓋既有物件
+  - `bootstrap.sh nfs|secrets|vwc|webhook`: kustomize 無法表達的前置作業（NFS 根目錄、webhook CA 與 trust Secret）；可重複執行，不覆蓋既有物件
   - `check.sh`: 部署後唯讀檢查，含「需重啟才會套用新掛載」的 Notebook Pod 清單
   - `export-to-cgu-manifests.sh`: 把本目錄同步到 cgu-manifests（本 repository 為唯一來源）
 

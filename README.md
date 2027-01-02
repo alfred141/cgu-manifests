@@ -20,6 +20,8 @@ CGU 的 Kubeflow 部署設定。以 [Kubeflow Manifests](https://github.com/kube
 
 ## 部署
 
+📖 **不同叢集怎麼安裝、設定檔放在哪裡、怎麼新增一座叢集：[docs/multi-cluster-install.md](docs/multi-cluster-install.md)**
+
 | 環境 | 方式 |
 |---|---|
 | 正式叢集（.25 / .4 / .6） | 在 master 上準備 `env.ini`（範本：`env.ini.example`）後執行 `./apply.sh`。⚠ 有變動的元件會重啟；`istio-ingressgateway` 的 Service 只有在類型不是 ClusterIP 時才會刪除重建，那時全體使用者會短暫斷線。第一次部署這個版本前，先看 [docs/README.md 的切換順序](docs/README.md#待處理事項) |

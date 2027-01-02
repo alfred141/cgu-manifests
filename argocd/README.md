@@ -5,6 +5,7 @@
 Kyverno（`kyverno`），共 12 層；另外有一個模擬環境專用的 NFS 儲存。`apply.sh` 和 `example/` 照常可用，但這個分支也改了
 repo 原有的檔案（例如 `apply.sh`、LDAP 和 Dex 的 overlay、`env.ini*` 移出 git），合併前請看完整 diff，不要只看 `argocd/`。
 
+- 多座叢集的安裝流程和設定位置（包含用 `apply.sh` 的正式叢集）：[docs/multi-cluster-install.md](../docs/multi-cluster-install.md)
 - Argo CD 版本：v2.12.13，是官方支援 K8s 1.26 的最後一版。**只用在模擬環境，不要拿來裝正式環境**：它受
   [GHSA-9v9p-x54c-58gc](https://github.com/argoproj/argo-cd/security/advisories/GHSA-9v9p-x54c-58gc)（Critical）影響，
   而且 2.x 沒有修正版。能改部署來源、或只有 Application `get` 權限的帳號，都可能在 repo-server 上執行指令。
@@ -155,7 +156,7 @@ cgu-manifests/
 | 檔案 | 說明 |
 |---|---|
 | **`gen.py`** | 產生器。把各層寫成 Python 清單，每層產生一個 Application YAML。`python3 gen.py` 產生模擬叢集（`--cluster sim`，預設）；`--cluster NAME` 讀 `clusters/NAME.yaml`。每個 Application 的設定：<br>• 讀叢集檔的 `repo` / `revision`<br>• 自動同步（不 prune、不 selfHeal，見第 5 節）<br>• `ServerSideApply`：最大的 CRD 約 249 KB，接近 client-side apply 註記 262,144 bytes 的上限；SSA 不受這個限制<br>• `SkipDryRunOnMissingResource`、`CreateNamespace`、重試 10 次<br>• 帶上 `example/` 原本的 image 改名、`sim-images.yaml` 的 CI 映像檔，以及 `sim-patches.yaml` 的模擬值<br>NVIDIA plugin 的 MPS 設定直接讀 repo 根目錄的 `mps.config` / `nomps.config`。 |
-| **`clusters/sim.yaml`** | 叢集之間會不同的值：repo、分支、AppProject 名稱、輸出位置、patch 與映像檔覆寫檔，以及儲存設定（`storage.*` 對應 env.ini 的 `QNAP_IP`、`QNAP_MOUNT`、`QNAP_SHARED_NAMESPACE`、`QNAP_NFS_DEPLOYMENT`）。`storage.deployProvisioner: true` 只有模擬叢集用：第 -1 層自己裝 NFS provisioner。正式叢集的檔案還沒建立（要先決定正式環境的位址能不能放進公開 repo）。 |
+| **`clusters/sim.yaml`** | 叢集之間會不同的值：repo、分支、AppProject 名稱、輸出位置、patch 與映像檔覆寫檔，以及儲存設定（`storage.*` 對應 env.ini 的 `QNAP_IP`、`QNAP_MOUNT`、`QNAP_SHARED_NAMESPACE`、`QNAP_NFS_DEPLOYMENT`）。`storage.deployProvisioner: true` 只有模擬叢集用：第 -1 層自己裝 NFS provisioner。`nfsServer`、`nfsPath`、`provisioner` 只給這一層用，GroupShare 等元件的 NFS 位址要寫在 patch 檔。正式叢集的檔案還沒建立（要先決定正式環境的位址能不能放進公開 repo）。 |
 | **`out/`** | `gen.py` 的輸出：1 個 AppProject `cgu-sim` 和 13 個 Application，由 `cgu-root` 從 git 同步到叢集。**不要直接改**，要改 `gen.py`、`sim-patches.yaml` 或 `sim-images.yaml`。 |
 | **`root-app.yaml`** | `gen.py` 的輸出：App of apps `cgu-root`，把 `out/` 同步到叢集。只需要 `kubectl apply` 一次。 |
 | **`sim-images.yaml`** | 模擬環境專用的映像檔覆寫，由 `images.yml` workflow 自動維護（格式：`原本的名稱=ghcr.io/...:tag`）。正式環境的 YAML 不受影響；`verify.py` 比對 `example/` 時會排除這些。 |
@@ -596,9 +597,9 @@ Variables 寫成 `env.ini`，跑完就刪掉。
 | `QNAP_USERNAME` | Secret | QNAP 帳號 | 同上 |
 | `QNAP_PASSWORD` | Secret | QNAP 密碼 | 同上 |
 | `LDAP_ADMIN_PASSWORD` | Secret | LDAP 管理員密碼（`cn=admin,dc=example,dc=org` 和 `cn=config`），`apply.sh` 寫入 Secret `ldap-admin`。**必須是正式 LDAP 目前的密碼**：`apply.sh` 會和叢集上的 `ldap-admin`（或舊的 `openldap`）比對，不同就停止，除非設定 `LDAP_ADMIN_PASSWORD_ROTATE=1`（只在 LDAP 本身已換密碼後使用）。`cgu-deploy.yml` 會用 `%q` 加上 shell 跳脫，但**不能含 `"`、`\` 或控制字元**：Dex 把它不經跳脫地填進 JSON，`apply.sh` 會拒絕這種值 | 以前寫死在 `ldap-helm.yaml` |
-| `QNAP_MOUNT` | Variable | NFS 掛載路徑 | 同上 |
+| `QNAP_MOUNT` | Variable | NFS 掛載路徑 | `env.ini.<叢集>` |
 | `QNAP_SHARED_NAMESPACE` | Variable | 共享區所在的 namespace | 同上 |
-| `QNAP_NFS_DEPLOYMENT` | Variable | NFS 部署方式 | 同上 |
+| `QNAP_NFS_DEPLOYMENT` | Variable | 該 namespace 裡 NFS provisioner 的 Deployment 名稱 | 同上 |
 | `APPLY_SKIP_NAMESPACES` | Variable | apply.sh 要跳過的 namespace，目前只有 `cgu-6` 有。`cgu-4` 的 pullimage 也停用中（2026-12-25），執行前要先補上 | 同上 |
 | `JWA_GPU_AFFINITY` | Variable | 建立 Notebook 時可選的 GPU 型號，每個叢集不同。沒設定會用 repo 的預設清單，可能和該叢集的 GPU 不符 | 同上 |
 | `SECURITY_POLICY_ACTION` | Variable | Kyverno 安全政策的模式：`Enforce`（沒設定時的預設，違規直接擋下）或 `Audit`（只記錄）。既有叢集第一次執行請先設 `Audit`，看過 PolicyReport 再改 `Enforce`；其他值會讓 `apply.sh` 停止 | 新增 |
@@ -667,7 +668,8 @@ Environment 名稱的 runner。
    ```
 3. 裝成系統服務，開機自動啟動：`sudo ./svc.sh install && sudo ./svc.sh start`
 4. 執行 runner 的帳號要能操作該叢集（`kubectl get nodes` 正常），PATH 裡要有 `apply.sh` 用到的
-   `kubectl`、`kustomize`、`helm`、`python3`。
+   `kubectl`、`kustomize`、`helm`、`python3`（含 PyYAML）、`openssl`。`apply.sh` 還要掛載 NFS 建立目錄，所以帳號要有
+   `mount` 權限（通常是 root），沒有的話會在部署前停止。
 
 公開 repo 用 self-hosted runner 要注意：別人開的 PR 可能讓 workflow 在你的機器上執行程式碼。
 到 Settings → Actions → General → **Fork pull request workflows from outside collaborators**，

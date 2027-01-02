@@ -1,6 +1,8 @@
 # Values that differ between clusters. gen.py --cluster <name> reads clusters/<name>.yaml
 # (default: sim) and writes <outDir>/*.yaml and <rootApp>. Everything else is in gen.py and the same for every cluster.
 # A production cluster file needs the same keys; storage.* are the env.ini QNAP_* values of that cluster.
+# nfsServer, nfsPath and provisioner are used only with deployProvisioner: true; the NFS address of GroupShare etc. goes
+# into the `patches` file. All fields: docs/multi-cluster-install.md, section 4.3.
 name: sim
 repo: https://github.com/alfred141/cgu-manifests.git
 revision: argocd-10-layers            # every push to this branch is deployed (CD)

@@ -11,6 +11,7 @@
 
 | 文件 | 內容 |
 |---|---|
+| [不同叢集的安裝流程與設定位置](multi-cluster-install.md) | 兩種安裝方式的步驟、每座叢集不同的設定放在哪裡、新增一座叢集、安裝後檢查、常見錯誤。**第一次安裝先讀這份** |
 | [argocd/README.md](../argocd/README.md) | Argo CD 12 層部署、模擬環境、CI/CD（GitHub Actions + Argo CD 自動同步），以及整個 repo 的目錄總覽 |
 | [env.ini.example](../env.ini.example) | `apply.sh` 用的叢集設定範本。正式值放在 GitHub Environments `cgu-25` / `cgu-4` / `cgu-6`，不進 git |
 | [傳輸逾時修正](host-config/README-transfer-timeouts.md) | 上傳、下載大檔或連線閒置時斷線的原因，以及主機 nginx 與 manifests 的修正（2026-11-26） |
