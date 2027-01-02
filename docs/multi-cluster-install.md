@@ -90,11 +90,25 @@ bash cgu/monitor/v71/apply-prometheus-settings.sh   # 先看下面的說明
 
 ```bash
 cd <cgu-manifests>
-git branch --show-current    # 確認是這座叢集要用的分支
+kubectl config current-context && kubectl get nodes   # 確認是要更新的那座叢集
+git branch --show-current                             # 確認是這座叢集要用的分支
 install -m 600 env.ini ~/env.ini.backup-$(date +%Y%m%d-%H%M)   # 放在 repo 以外
-git status --short           # 看本機改了哪些檔
-git pull
-ls -l env.ini                # 還在，而且權限是 600
+git status --short                                    # 看本機改了哪些檔
+git pull --ff-only && git log -1 --oneline
+```
+
+**`git pull` 有錯誤就停在這裡**，否則接下來執行的會是舊版 `apply.sh`。照下面的說明處理，成功後才繼續。
+
+再確認 `env.ini` 還在、權限是 600，`APPLY_SKIP_NAMESPACES` 和 `SECURITY_POLICY_ACTION` 正確，而且已在維護時間內：
+
+```bash
+ls -l env.ini
+( source ./env.ini; echo "skip=[$APPLY_SKIP_NAMESPACES] policy=[$SECURITY_POLICY_ACTION]" )   # policy 空白 = Enforce
+```
+
+都正確才執行：
+
+```bash
 ./apply.sh 2>&1 | tee ~/apply-$(date +%Y%m%d-%H%M).log; echo "結果：${PIPESTATUS[0]}"   # 0 = 成功
 ```
 
