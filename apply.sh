@@ -8,7 +8,18 @@ QNAP_NFS_DEPLOYMENT=
 APPLY_SKIP_NAMESPACES=
 LDAP_ADMIN_PASSWORD=
 JWA_GPU_AFFINITY=
-source env.ini
+if [ ! -e env.ini ]; then
+	echo "env.ini not found in $PWD; nothing was changed. Run this in the cgu-manifests directory."
+	echo "New cluster: cp env.ini.example env.ini && chmod 600 env.ini, then fill in the values of this cluster."
+	echo "Existing cluster: put back its own env.ini (docs/multi-cluster-install.md)."
+	exit 1
+fi
+if [ -d env.ini ] || [ ! -r env.ini ]; then
+	echo "$PWD/env.ini is a directory or not readable by $(id -un); nothing was changed."
+	exit 1
+fi
+# With "./": a bare "source env.ini" looks in PATH before the current directory.
+source ./env.ini
 # Optional: comma-separated namespaces this cluster does not run (see preserve_live_state.py).
 export APPLY_SKIP_NAMESPACES
 # Optional: comma-separated GPU affinity options for jupyter-web-app spawner_ui_config.yaml

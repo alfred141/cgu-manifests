@@ -1,6 +1,7 @@
 #!/bin/bash
 # Offline tests for apply.sh on new / interrupted / existing clusters: GroupShare CA order, Kyverno,
-# pullimage and the Istio sidecar check. No cluster needed: kubectl, helm, kustomize and mount are stub functions, and
+# pullimage and the Istio sidecar check; and for a missing, unreadable or unfilled env.ini (also qnap.sh,
+# addqnap.py, check.sh). No cluster needed: kubectl, helm, kustomize and mount are stub functions, and
 # apply.sh runs in a temporary copy of the files it touches.   Usage: bash cgu/test_post_install.sh
 set -u
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -90,8 +91,8 @@ kubectl() {
   esac
 }
 helm() { :; }; mount() { mkdir -p "${@: -1}/_namespaces"; }; umount() { rm -rf "$1/_namespaces"; }
-kustomize() { echo "from-kustomize: 1"; }; sleep() { :; }
-export -f kubectl objects helm mount umount kustomize sleep
+kustomize() { echo "from-kustomize: 1"; }; sleep() { :; }; showmount() { :; }
+export -f kubectl objects helm mount umount kustomize sleep showmount
 
 scenario() { NAME=$1; shift; rm -rf "$S"; mkdir -p "$S"; for f in "$@"; do touch "$S/$f"; done; }
 apply() { ( cd "$TMP/repo" && bash apply.sh ) > "$S/out" 2>&1; RC=$?; }
@@ -194,6 +195,36 @@ ok "exit 0" rc_is 0; ok "applies" called MAIN-APPLY
 scenario "pullimage is running" $EXISTING injected pullimage-1; apply; ok "exit 0" rc_is 0; ok "applies" called MAIN-APPLY
 scenario "pullimage lookup fails (API error)" $EXISTING injected pullimage-api-down; apply
 ok "exit 1" rc_is 1; ok "changes nothing" not called "$UNTOUCHED"
+
+# env.ini missing / a directory / not readable / still the template: every script that reads it stops before its first
+# kubectl call. In its own directory, with the real addqnap.py and check.sh. addqnap.py runs without PATH: it starts
+# kubectl through sh, which may not know the stub function and would find the real one.
+ENVT="$TMP/envtest"; mkdir -p "$ENVT"; cp "$REPO"/{apply.sh,qnap.sh,addqnap.py,cgu/groupshare/scripts/check.sh} "$ENVT"
+PY="$(command -v python3)"
+run() {   # run <script>; as if an earlier shell had exported the QNAP address
+  ( cd "$ENVT" && export QNAP_IP=192.0.2.9 QNAP_MOUNT=/old QNAP_SHARED_NAMESPACE=old
+    case "$1" in *.py) PATH=/nonexistent "$PY" "$1" ;; *) bash "$1" ;; esac ) > "$S/out" 2>&1; RC=$?
+}
+stops() { [ "$RC" -ne 0 ] && [ ! -e "$S/calls" ] && ! grep -q Traceback "$S/out"; }
+for script in apply.sh qnap.sh addqnap.py check.sh; do
+  rm -rf "$ENVT/env.ini"
+  scenario "$script, no env.ini"; run $script; ok "stops before kubectl" stops; ok "says what to do" said 'cp env.ini.example env.ini && chmod 600 env.ini'
+  mkdir "$ENVT/env.ini"
+  scenario "$script, env.ini is a directory"; run $script; ok "stops before kubectl" stops
+  rmdir "$ENVT/env.ini"; cp "$TMP/repo/env.ini" "$ENVT/env.ini"
+  if [ "$(id -u)" -ne 0 ]; then   # root can read everything
+    chmod 000 "$ENVT/env.ini"; scenario "$script, env.ini is not readable"; run $script; ok "stops before kubectl" stops; chmod 600 "$ENVT/env.ini"
+  fi
+  cp "$REPO/env.ini.example" "$ENVT/env.ini"
+  scenario "$script, env.ini is the unfilled template"; run $script; ok "stops before kubectl" stops; ok "names a missing setting" grep -qE 'MASTER_IP|QNAP_IP' "$S/out"
+done
+sed 's/^QNAP_PASSWORD=.*/QNAP_PASSWORD=/' "$TMP/repo/env.ini" > "$ENVT/env.ini"
+scenario "qnap.sh, no QNAP password"; run qnap.sh; ok "stops before kubectl" stops
+cp "$TMP/repo/env.ini" "$ENVT/env.ini"; : > "$ENVT/addqnap.py"
+scenario "qnap.sh, env.ini is filled in"; run qnap.sh; ok "exit 0" rc_is 0; ok "writes qnap-config" called 'patch cm qnap-config'
+scenario "check.sh, env.ini is filled in"; run check.sh; ok "checks the namespace from env.ini" called '-n kf-storage get cm groupshare-nfs-defaults'
+mkdir "$TMP/inpath"; echo 'QNAP_SHARED_NAMESPACE=wrong' > "$TMP/inpath/env.ini"
+scenario "check.sh, another env.ini in PATH"; PATH="$TMP/inpath:$PATH" run check.sh; ok "reads the one in the current directory" called '-n kf-storage get cm groupshare-nfs-defaults'
 
 # The Argo CD Job runs the same steps as "bootstrap.sh secrets" from its own copy of the commands.
 python3 - "$REPO/argocd/bootstrap/groupshare-ca/job.yaml" > "$TMP/job.sh" <<'PY'
